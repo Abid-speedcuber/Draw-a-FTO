@@ -9,6 +9,17 @@ import {
   DEFAULT_CIF_FRAME,
 } from "./simulator/orientation.js";
 
+function setMaterialOpacity(material, opacity) {
+  const transparent = opacity < 1;
+  if (material.transparent !== transparent) {
+    material.transparent = transparent;
+    // Three compiles opaque and blended materials into different shaders.
+    material.needsUpdate = true;
+  }
+  material.opacity = opacity;
+  material.visible = opacity > 0;
+}
+
 export class Viewer {
   constructor(host, onPick, onView) {
     this.host = host;
@@ -129,10 +140,10 @@ export class Viewer {
     });
     const border = settings.body;
     this.bodyMaterial.color.set(border.slice(0, 7));
-    this.bodyMaterial.opacity =
-      border.length === 9 ? parseInt(border.slice(7), 16) / 255 : 1;
-    this.bodyMaterial.transparent = this.bodyMaterial.opacity < 1;
-    this.bodyMaterial.visible = this.bodyMaterial.opacity > 0;
+    setMaterialOpacity(
+      this.bodyMaterial,
+      border.length === 9 ? parseInt(border.slice(7), 16) / 255 : 1,
+    );
     palette.forEach((color, i) => {
       this.materials[i] ??= new THREE.MeshBasicMaterial({
         side: THREE.FrontSide,
@@ -142,10 +153,10 @@ export class Viewer {
       });
       const hex = color === "transparent" ? "#00000000" : color;
       this.materials[i].color.set(hex.slice(0, 7));
-      this.materials[i].opacity =
-        hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1;
-      this.materials[i].transparent = this.materials[i].opacity < 1;
-      this.materials[i].visible = this.materials[i].opacity > 0;
+      setMaterialOpacity(
+        this.materials[i],
+        hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1,
+      );
     });
     // Keep palette lengths in sync; custom sticker inks are extra simulator materials.
     while (this.materials.length > palette.length) {
@@ -181,10 +192,11 @@ export class Viewer {
       let rearMaterial = this.rearMaterials.get(mesh.material);
       if (!rearMaterial) {
         rearMaterial = mesh.material.clone();
+        rearMaterial.side = THREE.BackSide;
         this.rearMaterials.set(mesh.material, rearMaterial);
       }
-      rearMaterial.copy(mesh.material);
-      rearMaterial.side = THREE.BackSide;
+      rearMaterial.color.copy(mesh.material.color);
+      setMaterialOpacity(rearMaterial, mesh.material.opacity);
       let rear = this.rearMeshes.get(mesh);
       if (!rear) {
         rear = new THREE.Mesh(mesh.geometry, rearMaterial);

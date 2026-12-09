@@ -487,6 +487,37 @@ test("face and custom sticker opacity are independent of an opaque border", asyn
     await picker.locator(".pcr-result").fill(hex);
     await picker.locator(".pcr-save").click();
   };
+  const solidRedPixels = () =>
+    page.evaluate(() => {
+      const source = document.querySelector("#default-host canvas");
+      const canvas = document.createElement("canvas");
+      canvas.width = source.width;
+      canvas.height = source.height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(source, 0, 0);
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (
+          data[i] === 255 &&
+          data[i + 1] === 64 &&
+          data[i + 2] === 64 &&
+          data[i + 3] === 255
+        )
+          count++;
+      }
+      return count;
+    });
+  const opaqueRed = await solidRedPixels();
+  expect(opaqueRed).toBeGreaterThan(500);
+  await page.getByRole("button", { name: "R color", exact: true }).click();
+  const slider = picker.locator(".pcr-color-opacity .pcr-slider");
+  const track = await slider.boundingBox();
+  await slider.click({ position: { x: track.width / 4, y: track.height / 2 } });
+  await expect.poll(solidRedPixels).toBeLessThan(opaqueRed / 4);
+  await picker.locator(".pcr-save").click();
+  await setColor("R color", "#ff4040");
+  await expect.poll(solidRedPixels).toBe(opaqueRed);
   const alphaCoverage = () =>
     page.evaluate(async () => {
       const source = new Image();
