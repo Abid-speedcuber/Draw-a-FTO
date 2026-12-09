@@ -78,6 +78,9 @@ export default function App() {
   const [topFaceXOffset, setTopFaceXOffset] = useState(0);
   const [topFaceYOffset, setTopFaceYOffset] = useState(0);
   const [topFaceZOffset, setTopFaceZOffset] = useState(0);
+  const [backStickerXOffset, setBackStickerXOffset] = useState(0);
+  const [backStickerYOffset, setBackStickerYOffset] = useState(0);
+  const [backStickerZOffset, setBackStickerZOffset] = useState(0);
   const [backLayerFoldEnabled, setBackLayerFoldEnabled] = useState(false);
   const [keyboardEnabled, setKeyboardEnabled] = useState(true);
   const [lastLayerMode, setLastLayerMode] = useState(false);
@@ -254,8 +257,8 @@ export default function App() {
               <span>Top opacity</span>
               <input
                 type="range"
-                min="0"
-                max="100"
+                min="-400"
+                max="400"
                 step="1"
                 value={Math.round(topFaceOpacity * 100)}
                 onChange={(event) => setTopFaceOpacity(Number(event.target.value) / 100)}
@@ -266,8 +269,8 @@ export default function App() {
               <span>Top X</span>
               <input
                 type="range"
-                min="0"
-                max="120"
+                min="-400"
+                max="400"
                 step="1"
                 value={topFaceXOffset}
                 onChange={(event) => setTopFaceXOffset(Number(event.target.value))}
@@ -278,8 +281,8 @@ export default function App() {
               <span>Top Y</span>
               <input
                 type="range"
-                min="0"
-                max="120"
+                min="-400"
+                max="400"
                 step="1"
                 value={topFaceYOffset}
                 onChange={(event) => setTopFaceYOffset(Number(event.target.value))}
@@ -290,13 +293,49 @@ export default function App() {
               <span>Top Z</span>
               <input
                 type="range"
-                min="0"
-                max="120"
+                min="-400"
+                max="400"
                 step="1"
                 value={topFaceZOffset}
                 onChange={(event) => setTopFaceZOffset(Number(event.target.value))}
               />
               <strong>{topFaceZOffset}px</strong>
+            </label>
+            <label className="range-row">
+              <span>Back X</span>
+              <input
+                type="range"
+                min="-400"
+                max="400"
+                step="1"
+                value={backStickerXOffset}
+                onChange={(event) => setBackStickerXOffset(Number(event.target.value))}
+              />
+              <strong>{backStickerXOffset}px</strong>
+            </label>
+            <label className="range-row">
+              <span>Back Y</span>
+              <input
+                type="range"
+                min="-400"
+                max="400"
+                step="1"
+                value={backStickerYOffset}
+                onChange={(event) => setBackStickerYOffset(Number(event.target.value))}
+              />
+              <strong>{backStickerYOffset}px</strong>
+            </label>
+            <label className="range-row">
+              <span>Back Z</span>
+              <input
+                type="range"
+                min="-400"
+                max="400"
+                step="1"
+                value={backStickerZOffset}
+                onChange={(event) => setBackStickerZOffset(Number(event.target.value))}
+              />
+              <strong>{backStickerZOffset}px</strong>
             </label>
             <label className="action-toggle">
               <input
@@ -318,6 +357,9 @@ export default function App() {
             topFaceXOffset={topFaceXOffset}
             topFaceYOffset={topFaceYOffset}
             topFaceZOffset={topFaceZOffset}
+            backStickerXOffset={backStickerXOffset}
+            backStickerYOffset={backStickerYOffset}
+            backStickerZOffset={backStickerZOffset}
             backLayerFoldEnabled={backLayerFoldEnabled}
             keyboardEnabled={keyboardEnabled}
             lastLayerMode={lastLayerMode}

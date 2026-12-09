@@ -27,6 +27,9 @@ export type FtoViewerApi = {
   setTopFaceXOffset(offset: number): void;
   setTopFaceYOffset(offset: number): void;
   setTopFaceZOffset(offset: number): void;
+  setBackStickerXOffset(offset: number): void;
+  setBackStickerYOffset(offset: number): void;
+  setBackStickerZOffset(offset: number): void;
   setBackLayerFoldEnabled(enabled: boolean): void;
   setLastLayerMode(enabled: boolean): void;
   resetPuzzle(): void;
@@ -45,6 +48,9 @@ declare global {
         topFaceXOffset?: number;
         topFaceYOffset?: number;
         topFaceZOffset?: number;
+        backStickerXOffset?: number;
+        backStickerYOffset?: number;
+        backStickerZOffset?: number;
         backLayerFoldEnabled?: boolean;
         onFacelets?: (facelets: number[]) => void;
         onCenterTargets?: (targets: CenterTargets) => void;
@@ -61,6 +67,9 @@ type Props = {
   topFaceXOffset: number;
   topFaceYOffset: number;
   topFaceZOffset: number;
+  backStickerXOffset: number;
+  backStickerYOffset: number;
+  backStickerZOffset: number;
   backLayerFoldEnabled: boolean;
   keyboardEnabled: boolean;
   lastLayerMode: boolean;
@@ -77,6 +86,9 @@ export default function FtoViewer({
   topFaceXOffset,
   topFaceYOffset,
   topFaceZOffset,
+  backStickerXOffset,
+  backStickerYOffset,
+  backStickerZOffset,
   backLayerFoldEnabled,
   keyboardEnabled,
   lastLayerMode,
@@ -100,6 +112,9 @@ export default function FtoViewer({
       topFaceXOffset,
       topFaceYOffset,
       topFaceZOffset,
+      backStickerXOffset,
+      backStickerYOffset,
+      backStickerZOffset,
       backLayerFoldEnabled,
       onFacelets,
       onCenterTargets,
@@ -145,6 +160,18 @@ export default function FtoViewer({
   useEffect(() => {
     viewerRef.current?.setTopFaceZOffset(topFaceZOffset);
   }, [topFaceZOffset]);
+
+  useEffect(() => {
+    viewerRef.current?.setBackStickerXOffset(backStickerXOffset);
+  }, [backStickerXOffset]);
+
+  useEffect(() => {
+    viewerRef.current?.setBackStickerYOffset(backStickerYOffset);
+  }, [backStickerYOffset]);
+
+  useEffect(() => {
+    viewerRef.current?.setBackStickerZOffset(backStickerZOffset);
+  }, [backStickerZOffset]);
 
   useEffect(() => {
     viewerRef.current?.setBackLayerFoldEnabled(backLayerFoldEnabled);

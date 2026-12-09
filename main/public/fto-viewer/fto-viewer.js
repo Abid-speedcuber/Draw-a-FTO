@@ -1,7 +1,10 @@
-(function() {
+(function () {
   "use strict";
 
-  var defaultFaceColors = [0xffff00, 0x0000ff, 0xff0000, 0x800080, 0xffffff, 0x00a050, 0x808080, 0xff8800];
+  var defaultFaceColors = [
+    0xffff00, 0x0000ff, 0xff0000, 0x800080, 0xffffff, 0x00a050, 0x808080,
+    0xff8800,
+  ];
   var ignoredColor = 8;
   var ignoredColorHex = 0x050505;
   var pieceFacelets = [
@@ -38,15 +41,28 @@
   var ufCenterFacelets = [2, 5, 7, 11, 14, 16, 20, 23, 25, 29, 32, 34];
   var rlCenterFacelets = [38, 41, 43, 47, 50, 52, 65, 68, 70, 56, 59, 61];
   var rlFaceColorToCenterGroup = [0, 1, 3, 2];
+  var backStickerFaces = { 2: true, 3: true, 5: true };
   var lastLayerUniqueCenterSlot = [null, 3, 8, 10];
   var targetHighlightHex = 0xf4ff62;
   var swapHighlightHex = 0xff80d4;
-  var backLayerFoldAngle = 230 * Math.PI / 180;
-  var ftoKeymap = "I:R K:R' D:L E:L' J:U F:U' H:F G:F' S:D L:D' W:B O:B' 8:BR ,:BR' C:BL 3:BL' U:Rw M:Rw' R:Lw' V:Lw Y:[R] N:[R'] T:[L'] B:[L] ;:[U] A:[U'] P:T Q:T'";
+  var backLayerFoldAngle = (230 * Math.PI) / 180;
+  var ftoKeymap =
+    "I:R K:R' D:L E:L' J:U F:U' H:F G:F' S:D L:D' W:B O:B' 8:BR ,:BR' C:BL 3:BL' U:Rw M:Rw' R:Lw' V:Lw Y:[R] N:[R'] T:[L'] B:[L] ;:[U] A:[U'] P:T Q:T'";
 
   function createFtoViewer(container, options) {
     options = options || {};
     var faceColors = defaultFaceColors.slice();
+    faceColors[8] = ignoredColorHex;
+    var faceAlphas = [];
+    var muted = false;
+    var backOpacity = 1;
+    var backstickers = false;
+    var backSpread = 0;
+    var backDepth = 0;
+    var projections = [];
+    var bottomCap;
+    var renderDeferred = false;
+    var previewPadding = 0;
     var scene;
     var camera;
     var renderer;
@@ -58,14 +74,26 @@
     var faceletToSticker = [];
     var faceletColors = [];
     var puzzle;
+    var zoomFactor = 1;
     var defaultOrbitX = 0.5;
     var defaultOrbitY = -0.0;
     var defaultOrbitZ = 0.01;
     var defaultOrbit = new THREE.Quaternion().multiply(
-      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), defaultOrbitX),
-      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), defaultOrbitY)
+      new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(1, 0, 0),
+        defaultOrbitX,
+      ),
+      new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        defaultOrbitY,
+      ),
     );
-    defaultOrbit.multiplySelf(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), defaultOrbitZ));
+    defaultOrbit.multiplySelf(
+      new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 0, 1),
+        defaultOrbitZ,
+      ),
+    );
     var orbit = new THREE.Quaternion().copy(defaultOrbit);
     var isDragging = false;
     var didDrag = false;
@@ -94,10 +122,20 @@
     var moveHistory = [];
     var disposed = false;
     var renderedStickerIndexes = {};
-    var topFaceOpacity = options.topFaceOpacity == null ? 1 : clampOpacity(options.topFaceOpacity);
-    var topFaceXOffset = options.topFaceXOffset == null ? 0 : clampTopFaceOffset(options.topFaceXOffset);
-    var topFaceYOffset = options.topFaceYOffset == null ? 0 : clampTopFaceYOffset(options.topFaceYOffset);
-    var topFaceZOffset = options.topFaceZOffset == null ? 0 : clampTopFaceOffset(options.topFaceZOffset);
+    var topFaceOpacity =
+      options.topFaceOpacity == null ? 1 : clampOpacity(options.topFaceOpacity);
+    var topFaceXOffset =
+      options.topFaceXOffset == null
+        ? 0
+        : clampTopFaceOffset(options.topFaceXOffset);
+    var topFaceYOffset =
+      options.topFaceYOffset == null
+        ? 0
+        : clampTopFaceYOffset(options.topFaceYOffset);
+    var topFaceZOffset =
+      options.topFaceZOffset == null
+        ? 0
+        : clampTopFaceOffset(options.topFaceZOffset);
     var backLayerFoldEnabled = !!options.backLayerFoldEnabled;
 
     function buildPieceIndex() {
@@ -137,9 +175,10 @@
       cubeObject = new THREE.Object3D();
       scene.addObject(cubeObject);
 
-      var borderMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
-
-      puzzle.enumFacesPolys(function(face, p, poly, idx) {
+      var uTurn = puzzle.twistyDetails[puzzle.getTwistyIdx("1U")];
+      var cutPlane = puzzle.twistyPlanes[uTurn[2]];
+      var rim = new Map();
+      puzzle.enumFacesPolys(function (face, p, poly, idx) {
         if (poly.area < 0.001) {
           return;
         }
@@ -150,8 +189,12 @@
         var logicalFace = polyFaceToFaceletFace[face];
         var faceletIndex = logicalFace * 9 + polyStickerToFaceletSlot[face][p];
         var borderMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
-        var borderMesh = new THREE.Mesh(new THREE.Ploy(borderCords), [borderMat]);
-        var ownMat = new THREE.MeshBasicMaterial({ color: faceColors[logicalFace] });
+        var borderMesh = new THREE.Mesh(new THREE.Ploy(borderCords), [
+          borderMat,
+        ]);
+        var ownMat = new THREE.MeshBasicMaterial({
+          color: faceColors[logicalFace],
+        });
         var mesh = new THREE.Mesh(new THREE.Ploy(cords), [ownMat]);
         var backMesh = new THREE.Mesh(new THREE.Ploy(cords), [ownMat]);
         var hingeY = hingeYFromPoints(borderCords);
@@ -163,10 +206,21 @@
         backMesh.doubleSided = true;
         backMesh.overdraw = true;
         backMesh.position = new THREE.Vector3(0, 0, -0.002);
+        mesh.ftoOriginalPoints = cords.map(function (p) {
+          return p.slice();
+        });
+        backMesh.geometry = new THREE.Ploy(cords);
+        backMesh.geometry.computeBoundingSphere();
+        backMesh.ftoOriginalPoints = cords.map(function (p) {
+          return p.slice();
+        });
         mesh.ftoStickerIndex = idx;
         mesh.ftoFaceletIndex = faceletIndex;
         backMesh.ftoStickerIndex = idx;
         backMesh.ftoFaceletIndex = faceletIndex;
+        borderMesh.ftoOriginalPoints = borderCords.map(function (p) {
+          return p.slice();
+        });
         borderMesh.ftoStickerIndex = idx;
         borderMesh.ftoFaceletIndex = faceletIndex;
 
@@ -174,23 +228,83 @@
         sticker.addChild(borderMesh);
         sticker.addChild(mesh);
         sticker.addChild(backMesh);
-        var m = twistyjs.axify(puzzle.faceUVs[face][0], puzzle.faceUVs[face][1], puzzle.facePlanes[face].norm)
+        var m = twistyjs
+          .axify(
+            puzzle.faceUVs[face][0],
+            puzzle.faceUVs[face][1],
+            puzzle.facePlanes[face].norm,
+          )
           .multiplySelf(new THREE.Matrix4().setTranslation(0, 0, 1));
         sticker.matrix.copy(m);
         sticker.matrixAutoUpdate = false;
         sticker.update();
 
-        cubePieces[idx] = [m, sticker, logicalFace, faceletIndex, mesh, borderMat, backMesh, hingeY];
+        cubePieces[idx] = [
+          m,
+          sticker,
+          logicalFace,
+          faceletIndex,
+          mesh,
+          borderMat,
+          backMesh,
+          hingeY,
+        ];
         faceletToSticker[faceletIndex] = idx;
         faceletColors[faceletIndex] = logicalFace;
         applyStickerOpacity(idx);
         applyStickerVisualTransform(idx);
         if (renderedStickerIndexes[idx]) {
+          for (var edge of poly.paths) {
+            var point = edge.p1;
+            if (Math.abs(cutPlane.side(point)) > 1e-7) continue;
+            var key = [point.x, point.z]
+              .map(function (n) {
+                return Math.round(n * 1e7);
+              })
+              .join(",");
+            rim.set(key, [point.x, point.z]);
+          }
           stickerMeshes.push(mesh);
           stickerMeshes.push(borderMesh);
           cubeObject.addChild(sticker);
+
+          var projection = new THREE.Object3D();
+          projection.matrixAutoUpdate = false;
+          var projectedBorder = new THREE.Mesh(new THREE.Ploy(borderCords), [
+            new THREE.MeshBasicMaterial({ color: 0x080e11 }),
+          ]);
+          var projectedInk = new THREE.Mesh(new THREE.Ploy(cords), [
+            new THREE.MeshBasicMaterial({ color: faceColors[logicalFace] }),
+          ]);
+          projectedBorder.doubleSided = projectedInk.doubleSided = true;
+          projectedInk.position.z = -0.002;
+          projectedBorder.ftoOriginalPoints = borderCords;
+          projectedInk.ftoOriginalPoints = cords;
+          projection.addChild(projectedBorder);
+          projection.addChild(projectedInk);
+          cubeObject.addChild(projection);
+          projections.push({
+            piece: cubePieces[idx],
+            node: projection,
+            border: projectedBorder,
+            ink: projectedInk,
+          });
         }
       });
+
+      // The U slice's open rim is horizontal in the diagram's local coordinates.
+      // Join its actual cut vertices so the cap meets the perimeter stickers.
+      var perimeter = [...rim.values()].sort(function (a, b) {
+        return Math.atan2(a[1], a[0]) - Math.atan2(b[1], b[0]);
+      });
+      bottomCap = new THREE.Mesh(new THREE.Ploy(perimeter), [
+        new THREE.MeshBasicMaterial({ color: 0x080e11 }),
+      ]);
+      bottomCap.rotation.x = Math.PI / 2;
+      bottomCap.position.y = cutPlane.dis;
+      bottomCap.doubleSided = true;
+      bottomCap.visible = false;
+      cubeObject.addChild(bottomCap);
 
       cubeObject.scale = new THREE.Vector3(0.62, 0.62, 0.62);
       updateOrbit();
@@ -206,9 +320,13 @@
       if (idx == -1) {
         return rendered;
       }
-      puzzle.enumFacesPolys(function(face, p, poly, stickerIndex) {
+      puzzle.enumFacesPolys(function (face, p, poly, stickerIndex) {
         for (var k = 2; k < puzzle.twistyDetails[idx].length; k++) {
-          if (puzzle.twistyPlanes[puzzle.twistyDetails[idx][k]].side(poly.center) < 0) {
+          if (
+            puzzle.twistyPlanes[puzzle.twistyDetails[idx][k]].side(
+              poly.center,
+            ) < 0
+          ) {
             return;
           }
         }
@@ -222,7 +340,7 @@
     }
 
     function clampTopFaceOffset(value) {
-      return Math.max(0, Math.min(160, Number(value)));
+      return Math.max(-1600, Math.min(1600, Number(value)));
     }
 
     function clampTopFaceYOffset(value) {
@@ -248,20 +366,24 @@
       };
     }
 
+    function applyCommonAxisTranslation(matrix, offset) {
+      matrix.multiply(
+        new THREE.Matrix4().setTranslation(offset.x, offset.y, offset.z),
+        matrix,
+      );
+    }
+
     function applyStickerVisualTransform(stickerIndex) {
       var sticker = cubePieces[stickerIndex];
       if (!sticker) {
         return;
       }
       sticker[1].matrix.copy(sticker[0]);
-      if (backLayerFoldEnabled && Math.floor(sticker[3] / 9) === 5) {
-        sticker[1].matrix.multiplySelf(new THREE.Matrix4().setTranslation(0, sticker[7], 0));
-        sticker[1].matrix.multiplySelf(new THREE.Matrix4().setRotationX(backLayerFoldAngle));
-        sticker[1].matrix.multiplySelf(new THREE.Matrix4().setTranslation(0, -sticker[7], 0));
-      }
       var offset = topFaceOffsetForFacelet(sticker[3]);
       if (offset.x || offset.y || offset.z) {
-        sticker[1].matrix.multiplySelf(new THREE.Matrix4().setTranslation(offset.x, offset.y, offset.z));
+        sticker[1].matrix.multiplySelf(
+          new THREE.Matrix4().setTranslation(offset.x, offset.y, offset.z),
+        );
       }
       sticker[1].update();
     }
@@ -272,10 +394,10 @@
       }
       var offsetMagnitude = Math.sqrt(
         topFaceXOffset * topFaceXOffset +
-        topFaceYOffset * topFaceYOffset +
-        topFaceZOffset * topFaceZOffset
+          topFaceYOffset * topFaceYOffset +
+          topFaceZOffset * topFaceZOffset,
       );
-      camera.position.z = 4.2 + offsetMagnitude * 0.022;
+      camera.position.z = (4.2 + offsetMagnitude * 0.022) * zoomFactor;
     }
 
     function refreshAllStickerVisualTransforms() {
@@ -300,10 +422,11 @@
       var opacity = topFaceOpacityForFacelet(sticker[3]);
       var colorMaterial = sticker[4].materials[0];
       var borderMaterial = sticker[5];
-      colorMaterial.opacity = opacity;
+      colorMaterial.opacity =
+        opacity * (faceAlphas[sticker[2]] == null ? 1 : faceAlphas[sticker[2]]);
       colorMaterial.transparent = opacity < 1;
-      borderMaterial.opacity = opacity;
-      borderMaterial.transparent = opacity < 1;
+      borderMaterial.opacity = opacity * (borderMaterial.inkAlpha ?? 1);
+      borderMaterial.transparent = borderMaterial.opacity < 1;
     }
 
     function refreshAllStickerOpacity() {
@@ -325,21 +448,27 @@
           return lastLayerCenterMarks[info.slot] === "fixed"
             ? lastLayerVariantColor(color, "fixed")
             : lastLayerCenterMarks[info.slot] === "top"
-            ? lastLayerVariantColor(color, "top")
-            : faceColors[color];
+              ? lastLayerVariantColor(color, "top")
+              : faceColors[color];
         }
       }
-      return faceColors[color];
+      var value = faceColors[color];
+      if (muted && color < 8 && value != null)
+        return mixHex(value, 0x888888, 0.75);
+      return value;
     }
 
     function applyFaceColors(colors, refresh) {
-      if (!colors || colors.length < faceColors.length) {
+      if (!colors || colors.length < 8) {
         return;
       }
-      for (var i = 0; i < faceColors.length; i++) {
+      for (var i = 0; i < Math.min(colors.length, faceColors.length); i++) {
         var value = colors[i];
         if (typeof value === "string") {
-          value = parseInt(value.replace("#", ""), 16);
+          var text = value.replace("#", "");
+          faceAlphas[i] =
+            text.length === 8 ? parseInt(text.slice(6), 16) / 255 : 1;
+          value = parseInt(text.slice(0, 6), 16);
         }
         if (Number.isFinite(value)) {
           faceColors[i] = value;
@@ -355,7 +484,11 @@
     }
 
     function lastLayerVariantColor(color, role) {
-      return mixHex(faceColors[color], role === "fixed" ? 0x000000 : 0xffffff, role === "fixed" ? 0.22 : 0.32);
+      return mixHex(
+        faceColors[color],
+        role === "fixed" ? 0x000000 : 0xffffff,
+        role === "fixed" ? 0.22 : 0.32,
+      );
     }
 
     function mixHex(base, target, amount) {
@@ -384,7 +517,10 @@
     function refreshStickerDisplayByFacelet(faceletIndex) {
       var stickerIndex = faceletToSticker[faceletIndex];
       if (stickerIndex != null) {
-        setStickerDisplayColor(stickerIndex, stickerColorHex(faceletColors[faceletIndex], faceletIndex));
+        setStickerDisplayColor(
+          stickerIndex,
+          stickerColorHex(faceletColors[faceletIndex], faceletIndex),
+        );
       }
     }
 
@@ -424,7 +560,11 @@
       if (info && info.orbit === "rl") {
         lastLayerCenterMarks[info.slot] = null;
         removeTopSource(info.slot);
-        for (var colorGroup = 0; colorGroup < centerTargets.rlSources.length; colorGroup++) {
+        for (
+          var colorGroup = 0;
+          colorGroup < centerTargets.rlSources.length;
+          colorGroup++
+        ) {
           if (centerTargets.rlSources[colorGroup] === info.slot) {
             centerTargets.rl[colorGroup] = null;
             centerTargets.rlSources[colorGroup] = null;
@@ -434,6 +574,7 @@
       setStickerDisplayColor(stickerIndex, stickerColorHex(color, sticker[3]));
       sticker[2] = color;
       faceletColors[sticker[3]] = color;
+      applyStickerOpacity(stickerIndex);
     }
 
     function setLastLayerCenterColor(stickerIndex, color, role) {
@@ -443,7 +584,12 @@
       }
       setStickerColor(stickerIndex, color);
       var info = centerInfo(sticker[3]);
-      if (lastLayerMode && info && info.orbit === "rl" && isLastLayerCenterColor(color)) {
+      if (
+        lastLayerMode &&
+        info &&
+        info.orbit === "rl" &&
+        isLastLayerCenterColor(color)
+      ) {
         lastLayerCenterMarks[info.slot] = role;
         refreshStickerDisplayByFacelet(sticker[3]);
       }
@@ -461,7 +607,9 @@
         rl: centerTargets.rl.slice(),
         ufSources: centerTargets.ufSources.slice(),
         rlSources: centerTargets.rlSources.slice(),
-        rlTopSources: centerTargets.rlTopSources.map(function(sources) { return sources.slice(); }),
+        rlTopSources: centerTargets.rlTopSources.map(function (sources) {
+          return sources.slice();
+        }),
       };
     }
 
@@ -509,14 +657,19 @@
         return;
       }
       var plane = puzzle.twistyPlanes[puzzle.twistyDetails[idx][2]];
-      var fullAngle = Math.PI * 2 * moveName.pow / puzzle.twistyDetails[idx][1];
+      var fullAngle =
+        (Math.PI * 2 * moveName.pow) / puzzle.twistyDetails[idx][1];
       var speedup = Math.min(3, 1 + moveQueue.length);
       var steps = Math.max(1, Math.round(4 / speedup));
       var step = 0;
       var affected = [];
-      puzzle.enumFacesPolys(function(face, p, poly, i) {
+      puzzle.enumFacesPolys(function (face, p, poly, i) {
         for (var k = 2; k < puzzle.twistyDetails[idx].length; k++) {
-          if (puzzle.twistyPlanes[puzzle.twistyDetails[idx][k]].side(poly.center) < 0) {
+          if (
+            puzzle.twistyPlanes[puzzle.twistyDetails[idx][k]].side(
+              poly.center,
+            ) < 0
+          ) {
             return;
           }
         }
@@ -527,7 +680,10 @@
           return;
         }
         step++;
-        var rot = new THREE.Matrix4().setRotationAxis(plane.norm, -fullAngle / steps);
+        var rot = new THREE.Matrix4().setRotationAxis(
+          plane.norm,
+          -fullAngle / steps,
+        );
         for (var k = 0; k < affected.length; k++) {
           var sticker = cubePieces[affected[k]];
           if (!sticker) {
@@ -553,7 +709,7 @@
       }
       animating = true;
       var mv = moveQueue.shift();
-      animateMove(mv, function() {
+      animateMove(mv, function () {
         animating = false;
         processQueue();
       });
@@ -574,7 +730,7 @@
       if (pow === 0) {
         return "";
       }
-      var suffix = pow === 1 ? "" : (pow === maxPow - 1 ? "'" : pow);
+      var suffix = pow === 1 ? "" : pow === maxPow - 1 ? "'" : pow;
       return face + suffix;
     }
 
@@ -685,6 +841,7 @@
       setStickerDisplayColor(stickerIndex, stickerColorHex(color, sticker[3]));
       sticker[2] = color;
       faceletColors[sticker[3]] = color;
+      applyStickerOpacity(stickerIndex);
     }
 
     function setStickerBorderColor(stickerIndex, hex) {
@@ -760,7 +917,10 @@
         colors.push(faceletColors[slots[i]]);
       }
       for (var i = 0; i < slots.length; i++) {
-        setSwapStickerColor(faceletToSticker[slots[i]], colors[(i + 2) % slots.length]);
+        setSwapStickerColor(
+          faceletToSticker[slots[i]],
+          colors[(i + 2) % slots.length],
+        );
       }
     }
 
@@ -821,7 +981,9 @@
 
     function lastLayerMarkForFacelet(faceletIndex) {
       var info = centerInfo(faceletIndex);
-      return info && info.orbit === "rl" ? lastLayerCenterMarks[info.slot] : null;
+      return info && info.orbit === "rl"
+        ? lastLayerCenterMarks[info.slot]
+        : null;
     }
 
     function setLastLayerMarkForFacelet(faceletIndex, mark) {
@@ -881,12 +1043,17 @@
         return false;
       }
       var info = centerInfo(faceletIndex);
-      if (!info || info.orbit !== targetPick.orbit || info.color !== targetPick.color) {
+      if (
+        !info ||
+        info.orbit !== targetPick.orbit ||
+        info.color !== targetPick.color
+      ) {
         clearCenterTargetPick();
         return true;
       }
       centerTargets[targetPick.orbit][targetPick.color] = info.slot;
-      centerTargets[targetPick.orbit + "Sources"][targetPick.color] = targetPick.sourceSlot;
+      centerTargets[targetPick.orbit + "Sources"][targetPick.color] =
+        targetPick.sourceSlot;
       clearCenterTargetPick();
       notifyCenterTargets();
       render();
@@ -903,7 +1070,11 @@
         return false;
       }
       clearLastLayerFixedCenter(group.color);
-      setLastLayerCenterColor(faceletToSticker[faceletIndex], selectedColor, "fixed");
+      setLastLayerCenterColor(
+        faceletToSticker[faceletIndex],
+        selectedColor,
+        "fixed",
+      );
       centerTargets.rl[group.color] = lastLayerUniqueCenterSlot[group.color];
       centerTargets.rlSources[group.color] = info.slot;
       removeTopSource(info.slot);
@@ -957,14 +1128,19 @@
         if (!mark) {
           continue;
         }
-        var color = selectedCenterGroupForColor(faceletColors[rlCenterFacelets[slot]]).color;
+        var color = selectedCenterGroupForColor(
+          faceletColors[rlCenterFacelets[slot]],
+        ).color;
         if (color < 1 || color > 3) {
           continue;
         }
         if (mark === "fixed") {
           centerTargets.rl[color] = lastLayerUniqueCenterSlot[color];
           centerTargets.rlSources[color] = slot;
-        } else if (mark === "top" && centerTargets.rlTopSources[color].indexOf(slot) === -1) {
+        } else if (
+          mark === "top" &&
+          centerTargets.rlTopSources[color].indexOf(slot) === -1
+        ) {
           centerTargets.rlTopSources[color].push(slot);
         }
       }
@@ -992,14 +1168,22 @@
       for (var color = 1; color <= 3; color++) {
         var fixedSlot = fixedSlotByColor[color];
         var paintColor = faceletColorByGroup[color];
-        setLastLayerCenterColor(faceletToSticker[rlCenterFacelets[fixedSlot]], paintColor, "fixed");
+        setLastLayerCenterColor(
+          faceletToSticker[rlCenterFacelets[fixedSlot]],
+          paintColor,
+          "fixed",
+        );
         centerTargets.rl[color] = fixedSlot;
         centerTargets.rlSources[color] = fixedSlot;
         for (var slot = 0; slot < rlCenterFacelets.length; slot++) {
           if (Math.floor(slot / 3) !== color || slot === fixedSlot) {
             continue;
           }
-          setLastLayerCenterColor(faceletToSticker[rlCenterFacelets[slot]], paintColor, "top");
+          setLastLayerCenterColor(
+            faceletToSticker[rlCenterFacelets[slot]],
+            paintColor,
+            "top",
+          );
           centerTargets.rlTopSources[color].push(slot);
         }
       }
@@ -1051,11 +1235,13 @@
 
     function canMarkLastLayerCenter(faceletIndex) {
       var info = centerInfo(faceletIndex);
-      return lastLayerMode
-        && selectedColor >= 5
-        && selectedColor <= 7
-        && info
-        && info.orbit === "rl";
+      return (
+        lastLayerMode &&
+        selectedColor >= 5 &&
+        selectedColor <= 7 &&
+        info &&
+        info.orbit === "rl"
+      );
     }
 
     function clearCenterTargetPick() {
@@ -1065,19 +1251,62 @@
 
     function parseAlgorithm(algorithm) {
       algorithm = algorithm || "";
+      if (options.resolveAlgorithm)
+        algorithm = options.resolveAlgorithm(algorithm);
       var expanded = algorithm
+        .replace(/’/g, "'")
+        .replace(/[()]/g, " ")
+        .replace(
+          /\b([MESN])(['’2i]?)(?![A-Za-z0-9])/g,
+          function (_, slice, suffix) {
+            var face =
+              slice === "M"
+                ? "R"
+                : slice === "E"
+                  ? "U"
+                  : slice === "N"
+                    ? "L"
+                    : "F";
+            var inverse =
+              (slice !== "S" && slice !== "N") !== suffix.length > 0;
+            return (
+              face.toLowerCase() +
+              (inverse ? "'" : "") +
+              " " +
+              face +
+              (inverse ? "" : "'")
+            );
+          },
+        )
+        .replace(
+          /\b(BR|BL|[UDFRLB])s(['’2i]?)(?![A-Za-z0-9])/g,
+          function (_, face, suffix) {
+            return (
+              face.toLowerCase() +
+              (suffix ? "'" : "") +
+              " " +
+              face +
+              (suffix ? "" : "'")
+            );
+          },
+        )
+        .replace(
+          /\b(br|bl|[udfrlb])(['’2i]?)(?![A-Za-z0-9])/g,
+          function (_, face, suffix) {
+            return (
+              "2" +
+              face[0].toUpperCase() +
+              face.slice(1) +
+              (suffix === "i" || suffix === "’" ? "'" : suffix)
+            );
+          },
+        )
+        .replace(/\b(BR|BL|[UDFRLB])w/g, function (_, face) {
+          return "2" + face[0] + face.slice(1).toLowerCase();
+        })
+        .replace(/\b(BR|BL|[UDFRLB])i(?=\s|$)/g, "$1'")
         .replace(/\bBR\b/g, "Br")
-        .replace(/\bBL\b/g, "Bl")
-        .replace(/(^|\s)M'(?=\s|$)/g, "$1Rw R'")
-        .replace(/(^|\s)Mi(?=\s|$)/g, "$1Rw R'")
-        .replace(/(^|\s)M(?=\s|$)/g, "$1Rw' R")
-        .replace(/(^|\s)S'(?=\s|$)/g, "$1Fw' F")
-        .replace(/(^|\s)Si(?=\s|$)/g, "$1Fw' F")
-        .replace(/(^|\s)S(?=\s|$)/g, "$1Fw F'")
-        .replace(/(^|\s)E'(?=\s|$)/g, "$1Uw U'")
-        .replace(/(^|\s)Ei(?=\s|$)/g, "$1Uw U'")
-        .replace(/(^|\s)E(?=\s|$)/g, "$1Uw' U")
-        .replace(/\b([A-Z])w(?=\d|'|\s|$)/g, "2$1");
+        .replace(/\bBL\b/g, "Bl");
       return puzzle.parser.parseScramble(expanded);
     }
 
@@ -1148,7 +1377,10 @@
         render();
       }
       function rotateZ(amount) {
-        var delta = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), amount);
+        var delta = new THREE.Quaternion().setFromAxisAngle(
+          new THREE.Vector3(0, 0, 1),
+          amount,
+        );
         orbit.copy(new THREE.Quaternion().multiply(delta, orbit)).normalize();
         updateOrbit();
         render();
@@ -1167,54 +1399,54 @@
         endDrag();
       }
 
-      var onMouseDown = function(e) {
+      var onMouseDown = function (e) {
         if (e.button !== 0) {
           return;
         }
         e.preventDefault();
         pointerDown(e.clientX, e.clientY);
       };
-      var onMouseMove = function(e) {
+      var onMouseMove = function (e) {
         if (e.buttons === 0) {
           endDrag();
           return;
         }
         pointerMove(e.clientX, e.clientY);
       };
-      var onMouseUp = function(e) {
+      var onMouseUp = function (e) {
         if (e.button !== 0) {
           return;
         }
         pointerUp(e.clientX, e.clientY, e.shiftKey, e.ctrlKey);
       };
-      var onContextMenu = function(e) {
+      var onContextMenu = function (e) {
         e.preventDefault();
         endDrag();
         ignorePieceAt(e.clientX, e.clientY);
       };
-      var onWheel = function(e) {
+      var onWheel = function (e) {
         if (!isDragging || activeDragMode !== "pan") {
           return;
         }
         e.preventDefault();
-        rotateZ(-Math.sign(e.deltaY) * Math.PI / 90);
+        rotateZ((-Math.sign(e.deltaY) * Math.PI) / 90);
       };
-      var onBlur = function() {
+      var onBlur = function () {
         endDrag();
       };
-      var onTouchStart = function(e) {
+      var onTouchStart = function (e) {
         if (e.touches.length !== 1) {
           return;
         }
         pointerDown(e.touches[0].clientX, e.touches[0].clientY);
       };
-      var onTouchMove = function(e) {
+      var onTouchMove = function (e) {
         if (e.touches.length !== 1) {
           return;
         }
         pointerMove(e.touches[0].clientX, e.touches[0].clientY);
       };
-      var onTouchEnd = function(e) {
+      var onTouchEnd = function (e) {
         if (e.touches.length > 0) {
           return;
         }
@@ -1223,21 +1455,33 @@
       };
 
       container.addEventListener("mousedown", onMouseDown);
-      onCleanup(function() { container.removeEventListener("mousedown", onMouseDown); });
+      onCleanup(function () {
+        container.removeEventListener("mousedown", onMouseDown);
+      });
       container.addEventListener("contextmenu", onContextMenu);
-      onCleanup(function() { container.removeEventListener("contextmenu", onContextMenu); });
+      onCleanup(function () {
+        container.removeEventListener("contextmenu", onContextMenu);
+      });
       window.addEventListener("mousemove", onMouseMove);
-      onCleanup(function() { window.removeEventListener("mousemove", onMouseMove); });
+      onCleanup(function () {
+        window.removeEventListener("mousemove", onMouseMove);
+      });
       window.addEventListener("mouseup", onMouseUp);
-      onCleanup(function() { window.removeEventListener("mouseup", onMouseUp); });
+      onCleanup(function () {
+        window.removeEventListener("mouseup", onMouseUp);
+      });
       window.addEventListener("blur", onBlur);
-      onCleanup(function() { window.removeEventListener("blur", onBlur); });
+      onCleanup(function () {
+        window.removeEventListener("blur", onBlur);
+      });
       container.addEventListener("wheel", onWheel, { passive: false });
-      onCleanup(function() { container.removeEventListener("wheel", onWheel); });
+      onCleanup(function () {
+        container.removeEventListener("wheel", onWheel);
+      });
       container.addEventListener("touchstart", onTouchStart, { passive: true });
       container.addEventListener("touchmove", onTouchMove, { passive: true });
       container.addEventListener("touchend", onTouchEnd);
-      onCleanup(function() {
+      onCleanup(function () {
         container.removeEventListener("touchstart", onTouchStart);
         container.removeEventListener("touchmove", onTouchMove);
         container.removeEventListener("touchend", onTouchEnd);
@@ -1255,6 +1499,37 @@
         }
         return;
       }
+      if (options.onPaint) {
+        var action = options.onPaint(
+          stickerIndex,
+          cubePieces[stickerIndex][2],
+          cubePieces[stickerIndex][3],
+        );
+        if (action === false) return;
+        if (typeof action === "string") {
+          if (action === "unfill")
+            setStickerColor(
+              stickerIndex,
+              Math.floor(cubePieces[stickerIndex][3] / 9),
+            );
+          else {
+            var inkAlpha =
+              action.length === 9 ? parseInt(action.slice(7), 16) / 255 : 1;
+            var ink = parseInt(action.replace("#", "").slice(0, 6), 16);
+            var ci = faceColors.indexOf(ink, 9);
+            if (ci < 0 || faceAlphas[ci] !== inkAlpha) {
+              ci = Math.max(9, faceColors.length);
+              faceColors[ci] = ink;
+              faceAlphas[ci] = inkAlpha;
+            }
+            setStickerColor(stickerIndex, ci);
+            applyStickerOpacity(stickerIndex);
+          }
+          render();
+          notifyState();
+          return;
+        }
+      }
       var faceletIndex = cubePieces[stickerIndex][3];
       if (chooseCenterTarget(faceletIndex)) {
         return;
@@ -1265,7 +1540,11 @@
       if (canMarkLastLayerCenter(faceletIndex)) {
         var info = centerInfo(faceletIndex);
         var group = selectedCenterGroup();
-        if (info && group && centerTargets.rlSources[group.color] === info.slot) {
+        if (
+          info &&
+          group &&
+          centerTargets.rlSources[group.color] === info.slot
+        ) {
           clearLastLayerFixedCenter(group.color);
         }
         setLastLayerCenterColor(stickerIndex, selectedColor, "top");
@@ -1288,7 +1567,7 @@
       }
       clearCenterTargetPick();
       var faceletIndex = cubePieces[stickerIndex][3];
-      var group = pieceFacelets.find(function(facelets) {
+      var group = pieceFacelets.find(function (facelets) {
         return facelets.indexOf(faceletIndex) !== -1;
       });
       if (!group) {
@@ -1312,7 +1591,7 @@
       var vector = new THREE.Vector3(
         ((x - rect.left) / rect.width) * 2 - 1,
         -((y - rect.top) / rect.height) * 2 + 1,
-        0.5
+        0.5,
       );
       projector.unprojectVector(vector, camera);
       var direction = vector.subSelf(camera.position).normalize();
@@ -1325,14 +1604,17 @@
       var actions = {};
       var pairs = ftoKeymap.split(" ");
       var char2code = { 59: 186, 61: 187 };
-      pairs.forEach(function(pair) {
+      pairs.forEach(function (pair) {
         var parts = pair.split(":");
         if (parts.length !== 2) {
           return;
         }
         var key = parts[0];
         var moveStr = parts[1];
-        var keyCode = key.length === 1 ? key.toUpperCase().charCodeAt(0) : (char2code[key] || 0);
+        var keyCode =
+          key.length === 1
+            ? key.toUpperCase().charCodeAt(0)
+            : char2code[key] || 0;
         if (key === ";") {
           keyCode = 186;
         }
@@ -1341,8 +1623,11 @@
           actions[keyCode] = parsed;
         }
       });
-      var onKeyDown = function(e) {
-        if (isTypingTarget(e.target) || isTypingTarget(document.activeElement)) {
+      var onKeyDown = function (e) {
+        if (
+          isTypingTarget(e.target) ||
+          isTypingTarget(document.activeElement)
+        ) {
           return;
         }
         if (e.altKey || e.ctrlKey || e.metaKey) {
@@ -1355,7 +1640,7 @@
         }
       };
       document.addEventListener("keydown", onKeyDown);
-      return function() {
+      return function () {
         document.removeEventListener("keydown", onKeyDown);
       };
     }
@@ -1365,10 +1650,118 @@
         return false;
       }
       var tag = target.tagName ? target.tagName.toLowerCase() : "";
-      return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
+      return (
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        target.isContentEditable
+      );
+    }
+
+    function updateBackProjections() {
+      // Measure the eye in puzzle coordinates so the projection follows the orbit.
+      var eye = camera.position.clone();
+      THREE.Matrix4.makeInvert(cubeObject.matrix).multiplyVector3(eye);
+      var radius = eye.length();
+      var away = eye.clone().normalize().multiplyScalar(-backDepth);
+      for (var copy of projections) {
+        var source = copy.piece[0];
+        var normal = new THREE.Vector3(source.n13, source.n23, source.n33);
+        var plane = normal.dot(eye);
+        var visible =
+          backstickers &&
+          backOpacity > 0 &&
+          plane < 1 - 1e-8 &&
+          plane < 1 + backSpread - (backDepth * plane) / radius;
+        copy.border.visible = copy.ink.visible = visible;
+        if (!visible) continue;
+        copy.node.matrix.copy(source);
+        if (backLayerFoldEnabled && Math.floor(copy.piece[3] / 9) === 5) {
+          var hinge = copy.piece[7];
+          copy.node.matrix.multiplySelf(
+            new THREE.Matrix4().setTranslation(0, hinge, 0),
+          );
+          copy.node.matrix.multiplySelf(
+            new THREE.Matrix4().setRotationX(backLayerFoldAngle),
+          );
+          copy.node.matrix.multiplySelf(
+            new THREE.Matrix4().setTranslation(0, -hinge, 0),
+          );
+        }
+        var displacement = normal.multiplyScalar(backSpread).addSelf(away);
+        applyCommonAxisTranslation(copy.node.matrix, displacement);
+        copy.node.matrixWorldNeedsUpdate = true;
+        var material = copy.ink.materials[0];
+        var sourceMaterial = copy.piece[4].materials[0];
+        material.color.setHex(sourceMaterial.color.hex);
+        material.opacity = backOpacity * sourceMaterial.opacity;
+        copy.border.materials[0].opacity =
+          backOpacity * (copy.border.materials[0].inkAlpha ?? 1);
+      }
+    }
+
+    function scaleSticker(mesh, ratio) {
+      var points = mesh.ftoOriginalPoints;
+      var cx = 0,
+        cy = 0;
+      for (var point of points) {
+        cx += point[0] / points.length;
+        cy += point[1] / points.length;
+      }
+      mesh.geometry.vertices.forEach(function (vertex, i) {
+        vertex.position.x = cx + (points[i][0] - cx) * ratio;
+        vertex.position.y = cy + (points[i][1] - cy) * ratio;
+      });
+      mesh.geometry.computeCentroids();
+      mesh.geometry.computeBoundingSphere();
+    }
+
+    function frameProjection(padding) {
+      updateBackProjections();
+      // Shift the projection so the visible diagram has equal margins.
+      camera.updateProjectionMatrix();
+      // Measure with a wide frustum so geometry beyond the export frame still
+      // contributes to centering, then project at the requested padding.
+      var matrix = camera.projectionMatrix;
+      var horizontal = matrix.n11;
+      var vertical = matrix.n22;
+      var measureScale = 0.125;
+      matrix.n11 = horizontal * measureScale;
+      matrix.n22 = vertical * measureScale;
+      var elements = projector.projectScene(scene, camera, true);
+      var left = Infinity,
+        right = -Infinity,
+        bottom = Infinity,
+        top = -Infinity;
+      for (var element of elements) {
+        if (
+          !element.v3 ||
+          !element.meshMaterials.some(function (mat) {
+            return mat.opacity > 0;
+          })
+        )
+          continue;
+        for (var vertex of [element.v1, element.v2, element.v3, element.v4]) {
+          if (!vertex) continue;
+          var point = vertex.positionScreen;
+          left = Math.min(left, point.x);
+          right = Math.max(right, point.x);
+          bottom = Math.min(bottom, point.y);
+          top = Math.max(top, point.y);
+        }
+      }
+      var zoom = 1 / (1 + padding / 100);
+      matrix.n11 = horizontal * zoom;
+      matrix.n22 = vertical * zoom;
+      if (Number.isFinite(left)) {
+        matrix.n13 = ((left + right) * zoom) / (2 * measureScale);
+        matrix.n23 = ((bottom + top) * zoom) / (2 * measureScale);
+      }
     }
 
     function render() {
+      if (renderDeferred) return;
+      frameProjection(previewPadding);
       renderer.render(scene, camera);
     }
 
@@ -1377,14 +1770,24 @@
         return;
       }
       var rect = canvas.parentElement.getBoundingClientRect();
-      var size = Math.max(220, Math.min(rect.width, rect.height || rect.width));
+      var size = Math.max(
+        1,
+        Math.round(Math.min(rect.width, rect.height || rect.width)),
+      );
       renderer.setSize(size, size);
       render();
     }
 
     function copyPngToClipboard() {
-      if (!canvas || !navigator.clipboard || !navigator.clipboard.write || typeof ClipboardItem === "undefined") {
-        return Promise.reject(new Error("PNG clipboard copy is not available in this browser."));
+      if (
+        !canvas ||
+        !navigator.clipboard ||
+        !navigator.clipboard.write ||
+        typeof ClipboardItem === "undefined"
+      ) {
+        return Promise.reject(
+          new Error("PNG clipboard copy is not available in this browser."),
+        );
       }
       var dataUrl = canvas.toDataURL("image/png");
       var parts = dataUrl.split(",");
@@ -1395,7 +1798,9 @@
         bytes[i] = binary.charCodeAt(i);
       }
       var blob = new Blob([bytes], { type: mime });
-      return navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      return navigator.clipboard.write([
+        new ClipboardItem({ "image/png": blob }),
+      ]);
     }
 
     applyFaceColors(options.faceColors, false);
@@ -1413,11 +1818,13 @@
     container.style.touchAction = "none";
     container.style.userSelect = "none";
     container.appendChild(canvas);
-    var mouseCleanup = setupMouseControls(canvas);
-    var unbindKeyboard = function() {};
+    var mouseCleanup = options.externalControls
+      ? []
+      : setupMouseControls(canvas);
+    var unbindKeyboard = function () {};
     function setKeyboardEnabled(enabled) {
       unbindKeyboard();
-      unbindKeyboard = enabled ? bindKeyboard() : function() {};
+      unbindKeyboard = enabled ? bindKeyboard() : function () {};
     }
     setKeyboardEnabled(options.keyboard !== false);
     window.addEventListener("resize", resize);
@@ -1435,7 +1842,183 @@
       getFaceletTransition: getFaceletTransition,
       getCenterTargets: getCenterTargets,
       copyPngToClipboard: copyPngToClipboard,
-      setMode: function(nextMode) {
+      getSlotCenters: function () {
+        return cubePieces.filter(Boolean).map(function (s) {
+          var vertices = s[4].geometry.vertices;
+          var p = new THREE.Vector3();
+          for (var j = 0; j < vertices.length; j++)
+            p.addSelf(vertices[j].position);
+          p.multiplyScalar(1 / vertices.length);
+          s[0].multiplyVector3(p);
+          return { facelet: s[3], point: [p.x, p.y, p.z] };
+        });
+      },
+      batch: function (update) {
+        renderDeferred = true;
+        try {
+          update();
+        } finally {
+          renderDeferred = false;
+        }
+        render();
+      },
+      setStickerRatios: function (frontRatio, backRatio, backScale) {
+        var cache = [frontRatio, backRatio, backScale].join(",");
+        if (this.ratioCache === cache) return;
+        this.ratioCache = cache;
+        for (var piece of cubePieces) {
+          if (!piece) continue;
+          scaleSticker(piece[4], frontRatio / 0.935);
+          scaleSticker(piece[6], frontRatio / 0.935);
+        }
+        for (var copy of projections) {
+          scaleSticker(copy.border, backScale);
+          scaleSticker(copy.ink, (backRatio * backScale) / 0.935);
+        }
+        render();
+      },
+      setBackOpacity: function (value) {
+        backOpacity = value;
+        render();
+      },
+      setBackstickers: function (enabled, spread, depth) {
+        backstickers = enabled;
+        backSpread = spread;
+        backDepth = depth;
+        render();
+      },
+      setSolidBottom: function (enabled) {
+        bottomCap.visible = enabled;
+        render();
+      },
+      setBorder: function (color, backColor) {
+        function setInk(material, ink) {
+          material.color.setHex(parseInt(ink.slice(1, 7), 16));
+          material.inkAlpha =
+            ink.length === 9 ? parseInt(ink.slice(7), 16) / 255 : 1;
+        }
+        for (var i = 0; i < cubePieces.length; i++) {
+          if (!cubePieces[i]) continue;
+          setInk(cubePieces[i][5], color);
+          applyStickerOpacity(i);
+        }
+        var bottomMaterial = bottomCap.materials[0];
+        setInk(bottomMaterial, color);
+        bottomMaterial.opacity = bottomMaterial.inkAlpha;
+        for (var copy of projections)
+          setInk(copy.border.materials[0], backColor);
+        render();
+      },
+      setMuted: function (value) {
+        muted = !!value;
+        refreshAllStickerDisplays();
+      },
+      resetPaint: function () {
+        for (var i = 0; i < cubePieces.length; i++)
+          if (cubePieces[i] && cubePieces[i][2] >= 9)
+            setStickerColor(i, Math.floor(cubePieces[i][3] / 9));
+        render();
+        notifyState();
+      },
+      setPalette: function (colors) {
+        faceColors = colors.map(function (c, i) {
+          if (typeof c === "number") return c;
+          var text = c.replace("#", "");
+          faceAlphas[i] =
+            text.length === 8 ? parseInt(text.slice(6), 16) / 255 : 1;
+          return parseInt(text.slice(0, 6), 16);
+        });
+      },
+      getPalette: function () {
+        return faceColors.map(function (color, i) {
+          return (
+            "#" +
+            ("000000" + color.toString(16)).slice(-6) +
+            (
+              "00" +
+              Math.round(
+                (faceAlphas[i] == null ? 1 : faceAlphas[i]) * 255,
+              ).toString(16)
+            ).slice(-2)
+          );
+        });
+      },
+      paintTap: function (x, y, shift, ctrl) {
+        if (mode === "paint") paintAt(x, y, shift, ctrl);
+      },
+      setZoom: function (value) {
+        var ratio = value / zoomFactor;
+        zoomFactor = value;
+        camera.position.z *= ratio;
+        render();
+      },
+      getView: function () {
+        return [orbit.x, orbit.y, orbit.z, orbit.w];
+      },
+      setView: function (q) {
+        orbit.set(q[0], q[1], q[2], q[3]);
+        updateOrbit();
+        render();
+      },
+      setPadding: function (padding) {
+        previewPadding = padding;
+        render();
+      },
+      exportSVG: function (size, padding, background) {
+        frameProjection(padding);
+        var elements = projector.projectScene(scene, camera, true);
+        var polygons = [];
+        var scale = size / 2;
+        for (var i = 0; i < elements.length; i++) {
+          var e = elements[i];
+          if (!e.v1 || !e.v3) continue;
+          var vertices = [e.v1, e.v2, e.v3];
+          if (e.v4) vertices.push(e.v4);
+          var mats = e.meshMaterials || [];
+          if (mats[0] instanceof THREE.MeshFaceMaterial) mats = e.faceMaterials;
+          for (var j = 0; j < mats.length; j++) {
+            var mat = mats[j];
+            if (!mat || !mat.color || !mat.opacity) continue;
+            var points = vertices
+              .map(function (v) {
+                return (
+                  size / 2 +
+                  v.positionScreen.x * scale +
+                  "," +
+                  (size / 2 - v.positionScreen.y * scale)
+                );
+              })
+              .join(" ");
+            polygons.push(
+              '<polygon points="' +
+                points +
+                '" fill="#' +
+                ("000000" + mat.color.hex.toString(16)).slice(-6) +
+                '" opacity="' +
+                mat.opacity +
+                '"/>',
+            );
+          }
+        }
+        render();
+        return (
+          '<svg xmlns="http://www.w3.org/2000/svg" width="' +
+          size +
+          '" height="' +
+          size +
+          '" viewBox="0 0 ' +
+          size +
+          " " +
+          size +
+          '">' +
+          (background === "transparent"
+            ? ""
+            : '<rect width="100%" height="100%" fill="' + background + '"/>') +
+          polygons.join("") +
+          "</svg>"
+        );
+      },
+      setMode: function (nextMode) {
         mode = nextMode;
         if (mode === "swap") {
           clearCenterTargetPick();
@@ -1448,33 +2031,33 @@
         }
         render();
       },
-      setColor: function(color) {
+      setColor: function (color) {
         selectedColor = color;
       },
-      setFaceColors: function(colors) {
+      setFaceColors: function (colors) {
         applyFaceColors(colors, true);
       },
-      setTopFaceOpacity: function(opacity) {
+      setTopFaceOpacity: function (opacity) {
         topFaceOpacity = clampOpacity(opacity);
         refreshAllStickerOpacity();
       },
-      setTopFaceXOffset: function(offset) {
+      setTopFaceXOffset: function (offset) {
         topFaceXOffset = clampTopFaceOffset(offset);
         refreshAllStickerVisualTransforms();
       },
-      setTopFaceYOffset: function(offset) {
+      setTopFaceYOffset: function (offset) {
         topFaceYOffset = clampTopFaceYOffset(offset);
         refreshAllStickerVisualTransforms();
       },
-      setTopFaceZOffset: function(offset) {
+      setTopFaceZOffset: function (offset) {
         topFaceZOffset = clampTopFaceOffset(offset);
         refreshAllStickerVisualTransforms();
       },
-      setBackLayerFoldEnabled: function(enabled) {
+      setBackLayerFoldEnabled: function (enabled) {
         backLayerFoldEnabled = !!enabled;
         refreshAllStickerVisualTransforms();
       },
-      setLastLayerMode: function(enabled) {
+      setLastLayerMode: function (enabled) {
         lastLayerMode = !!enabled;
         clearCenterTargetPick();
         if (!lastLayerMode) {
@@ -1487,7 +2070,7 @@
         }
         render();
       },
-      resetPuzzle: function() {
+      resetPuzzle: function () {
         clearCenterTargetPick();
         clearSwapSelection();
         moveQueue = [];
@@ -1517,12 +2100,12 @@
         notifyState();
         notifyCenterTargets();
       },
-      resetView: function() {
+      resetView: function () {
         orbit.copy(defaultOrbit);
         updateOrbit();
         render();
       },
-      dispose: function() {
+      dispose: function () {
         disposed = true;
         isDragging = false;
         didDrag = false;

@@ -1,0 +1,256 @@
+import * as THREE from "three";
+import { FACES } from "./simulator/puzzle.js";
+import { PuzzleMeshes } from "./simulator/puzzle-meshes.js";
+import { ViewControls } from "./simulator/view-controls.js";
+import { InspectionProjection } from "./simulator/inspection-projection.js";
+import {
+  HOME_POSITION,
+  defaultCifRotation,
+  DEFAULT_CIF_FRAME,
+} from "./simulator/orientation.js";
+
+export class Viewer {
+  constructor(host, onPick, onView) {
+    this.host = host;
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
+    this.camera.position.copy(HOME_POSITION);
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true,
+    });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    host.replaceChildren(this.renderer.domElement);
+    this.renderer.domElement.setAttribute(
+      "aria-label",
+      "Interactive FTO. Drag to orbit. Hold a mouse button and scroll to roll.",
+    );
+    this.renderer.domElement.style.touchAction = "none";
+    this.materials = [];
+    this.bodyMaterial = new THREE.MeshBasicMaterial({
+      color: "#080e11",
+      side: THREE.FrontSide,
+    });
+    this.geometry = new PuzzleMeshes(
+      this.scene,
+      this.materials,
+      this.bodyMaterial,
+    );
+    this.projection = new InspectionProjection(this.scene);
+    this.controls = new ViewControls(this.camera, this.renderer.domElement, {
+      mode: "legacy",
+    });
+    this.controls.rotation.copy(defaultCifRotation());
+    this.controls.update();
+    this.controls.addEventListener("change", () => {
+      this.draw();
+      onView?.();
+    });
+    this.controls.addEventListener("tap", (e) => {
+      const box = this.renderer.domElement.getBoundingClientRect();
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(
+        new THREE.Vector2(
+          ((e.x - box.left) / box.width) * 2 - 1,
+          (-(e.y - box.top) / box.height) * 2 + 1,
+        ),
+        this.camera,
+      );
+      let hit = null,
+        distance = Infinity;
+      const p = new THREE.Vector3();
+      for (const s of this.state ?? []) {
+        const v = s.vertices.map((v) =>
+          new THREE.Vector3(...v).multiplyScalar(2 / this.size),
+        );
+        if (ray.ray.intersectTriangle(...v, false, p)) {
+          const d = p.distanceToSquared(ray.ray.origin);
+          if (d < distance) {
+            distance = d;
+            hit = s;
+          }
+        }
+      }
+      if (hit) onPick(hit, e);
+    });
+    this.observer = new ResizeObserver(() => this.resize());
+    this.observer.observe(host);
+  }
+  resetView() {
+    this.controls.radius = HOME_POSITION.length();
+    this.controls.rotation.copy(defaultCifRotation());
+    this.controls.update();
+  }
+  topView() {
+    this.controls.setPosition(
+      new THREE.Vector3(...DEFAULT_CIF_FRAME.normals[0])
+        .normalize()
+        .multiplyScalar(10),
+    );
+  }
+  resize() {
+    const { width, height } = this.host.getBoundingClientRect();
+    if (!width || !height) return;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+    this.draw();
+  }
+  update(size, state, settings) {
+    this.size = size;
+    this.state = state;
+    this.settings = settings;
+    const palette = [...settings.colors];
+    const rendered = state.map((s) => {
+      let hex = settings.custom ? s.fill : undefined;
+      if (settings.mute && !hex)
+        hex =
+          "#" +
+          new THREE.Color(palette[s.color].slice(0, 7))
+            .lerp(new THREE.Color("#888888"), 0.75)
+            .getHexString();
+      if (!hex) return s;
+      let index = palette.indexOf(hex);
+      if (index < 0) {
+        index = palette.length;
+        palette.push(hex);
+      }
+      return { ...s, color: index };
+    });
+    const border = settings.body;
+    this.bodyMaterial.color.set(border.slice(0, 7));
+    this.bodyMaterial.opacity =
+      border.length === 9 ? parseInt(border.slice(7), 16) / 255 : 1;
+    this.bodyMaterial.transparent = this.bodyMaterial.opacity < 1;
+    this.bodyMaterial.visible = this.bodyMaterial.opacity > 0;
+    // The inside of an opaque puzzle is hidden. With a translucent shell,
+    // the inward-facing sides of the far stickers show through the seams.
+    const stickerSide =
+      this.bodyMaterial.opacity < 1 ? THREE.DoubleSide : THREE.FrontSide;
+    palette.forEach((color, i) => {
+      this.materials[i] ??= new THREE.MeshBasicMaterial({
+        side: stickerSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      const material = this.materials[i];
+      if (material.side !== stickerSide) {
+        material.side = stickerSide;
+        material.needsUpdate = true;
+      }
+      const hex = color === "transparent" ? "#00000000" : color;
+      this.materials[i].color.set(hex.slice(0, 7));
+      this.materials[i].opacity =
+        hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1;
+      this.materials[i].transparent = this.materials[i].opacity < 1;
+    });
+    // Keep palette lengths in sync; custom sticker inks are extra simulator materials.
+    while (this.materials.length > palette.length)
+      this.materials.pop().dispose();
+    this.palette = palette;
+    this.geometry.gap = settings.gap;
+    this.geometry.update(size, rendered);
+    this.projection.setVisible(settings.backstickers);
+    this.projection.setDistances(settings.outward, settings.backward);
+    this.projection.setOpacity(settings.opacity);
+    this.projectionState = rendered;
+    this.draw();
+  }
+  draw() {
+    if (!this.settings) return;
+    this.camera.zoom = 1 / (1 + this.settings.padding / 100);
+    this.camera.fov = this.settings.fov;
+    this.camera.updateProjectionMatrix();
+    this.projection.render({
+      size: this.size,
+      state: this.projectionState,
+      colors: this.palette,
+      camera: this.camera,
+      gap: this.settings.backGap ?? this.settings.gap,
+      scale: this.settings.backScale ?? 1,
+      border: this.settings.backBorder ?? "#080e11",
+    });
+    this.renderer.render(this.scene, this.camera);
+  }
+  svg(pixels = this.settings.pixels) {
+    this.draw();
+    const camera = this.camera.clone();
+    camera.zoom = 1;
+    camera.aspect = 1;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    this.scene.updateMatrixWorld(true);
+    const triangles = [];
+    const pad = 1 + this.settings.padding / 100;
+    this.scene.traverseVisible((mesh) => {
+      if (!mesh.isMesh) return;
+      const g = mesh.geometry,
+        pos = g.getAttribute("position"),
+        colors = g.getAttribute("color"),
+        index = g.index;
+      if (!pos || !mesh.material.visible) return;
+      const material = mesh.material;
+      const total = Math.min(
+        index ? index.count : pos.count,
+        g.drawRange.count,
+      );
+      for (let i = g.drawRange.start; i + 2 < total; i += 3) {
+        const ids = [0, 1, 2].map((k) => (index ? index.getX(i + k) : i + k));
+        const world = ids.map((id) =>
+          new THREE.Vector3()
+            .fromBufferAttribute(pos, id)
+            .applyMatrix4(mesh.matrixWorld),
+        );
+        const isBody = material === this.bodyMaterial;
+        const isProjection = mesh.parent === this.projection.root;
+        let order = 0;
+        if (!isProjection) {
+          const normal = world[1]
+            .clone()
+            .sub(world[0])
+            .cross(world[2].clone().sub(world[0]));
+          const facesCamera =
+            normal.dot(camera.position.clone().sub(world[0])) > 0;
+          if (!facesCamera && material.side === THREE.FrontSide) continue;
+          // Painter order mirrors the depth test: far stickers, near border,
+          // then near stickers. The detached backsticker projections sit behind.
+          order = isBody ? 2 : facesCamera ? 3 : 1;
+        }
+        const opacity =
+          material.opacity * (colors?.itemSize === 4 ? colors.getW(ids[0]) : 1);
+        if (!opacity) continue;
+        const depth =
+          world.reduce(
+            (sum, p) =>
+              sum + p.clone().applyMatrix4(camera.matrixWorldInverse).z,
+            0,
+          ) / 3;
+        const points = world
+          .map((p) => p.project(camera))
+          .map(
+            (p) =>
+              `${(((p.x / pad + 1) * pixels) / 2).toFixed(3)},${(((1 - p.y / pad) * pixels) / 2).toFixed(3)}`,
+          )
+          .join(" ");
+        const color =
+          material.vertexColors && colors
+            ? new THREE.Color().fromBufferAttribute(colors, ids[0])
+            : material.color;
+        triangles.push({
+          order,
+          depth,
+          xml: `<polygon points="${points}" fill="#${color.getHexString()}" opacity="${opacity}"/>`,
+        });
+      }
+    });
+    triangles.sort((a, b) => a.order - b.order || a.depth - b.depth);
+    const bg =
+      this.settings.background === "transparent"
+        ? ""
+        : `<rect width="100%" height="100%" fill="${this.settings.background}"/>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${pixels}" height="${pixels}" viewBox="0 0 ${pixels} ${pixels}">${bg}${triangles.map((t) => t.xml).join("")}</svg>`;
+  }
+}
