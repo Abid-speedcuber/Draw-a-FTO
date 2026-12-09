@@ -189,35 +189,24 @@
         var logicalFace = polyFaceToFaceletFace[face];
         var faceletIndex = logicalFace * 9 + polyStickerToFaceletSlot[face][p];
         var borderMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
-        var borderMesh = new THREE.Mesh(new THREE.Ploy(borderCords), [
+        var borderMesh = new THREE.Mesh(new THREE.Ploy(borderCords, cords), [
           borderMat,
         ]);
         var ownMat = new THREE.MeshBasicMaterial({
           color: faceColors[logicalFace],
         });
         var mesh = new THREE.Mesh(new THREE.Ploy(cords), [ownMat]);
-        var backMesh = new THREE.Mesh(new THREE.Ploy(cords), [ownMat]);
         var hingeY = hingeYFromPoints(borderCords);
         borderMesh.doubleSided = true;
-        borderMesh.overdraw = true;
+        borderMesh.overdraw = false;
         mesh.doubleSided = true;
-        mesh.overdraw = true;
+        mesh.overdraw = false;
         mesh.position = new THREE.Vector3(0, 0, 0.002);
-        backMesh.doubleSided = true;
-        backMesh.overdraw = true;
-        backMesh.position = new THREE.Vector3(0, 0, -0.002);
         mesh.ftoOriginalPoints = cords.map(function (p) {
-          return p.slice();
-        });
-        backMesh.geometry = new THREE.Ploy(cords);
-        backMesh.geometry.computeBoundingSphere();
-        backMesh.ftoOriginalPoints = cords.map(function (p) {
           return p.slice();
         });
         mesh.ftoStickerIndex = idx;
         mesh.ftoFaceletIndex = faceletIndex;
-        backMesh.ftoStickerIndex = idx;
-        backMesh.ftoFaceletIndex = faceletIndex;
         borderMesh.ftoOriginalPoints = borderCords.map(function (p) {
           return p.slice();
         });
@@ -227,7 +216,6 @@
         var sticker = new THREE.Object3D();
         sticker.addChild(borderMesh);
         sticker.addChild(mesh);
-        sticker.addChild(backMesh);
         var m = twistyjs
           .axify(
             puzzle.faceUVs[face][0],
@@ -246,7 +234,7 @@
           faceletIndex,
           mesh,
           borderMat,
-          backMesh,
+          borderMesh,
           hingeY,
         ];
         faceletToSticker[faceletIndex] = idx;
@@ -270,9 +258,10 @@
 
           var projection = new THREE.Object3D();
           projection.matrixAutoUpdate = false;
-          var projectedBorder = new THREE.Mesh(new THREE.Ploy(borderCords), [
-            new THREE.MeshBasicMaterial({ color: 0x080e11 }),
-          ]);
+          var projectedBorder = new THREE.Mesh(
+            new THREE.Ploy(borderCords, cords),
+            [new THREE.MeshBasicMaterial({ color: 0x080e11 })],
+          );
           var projectedInk = new THREE.Mesh(new THREE.Ploy(cords), [
             new THREE.MeshBasicMaterial({ color: faceColors[logicalFace] }),
           ]);
@@ -424,7 +413,7 @@
       var borderMaterial = sticker[5];
       colorMaterial.opacity =
         opacity * (faceAlphas[sticker[2]] == null ? 1 : faceAlphas[sticker[2]]);
-      colorMaterial.transparent = opacity < 1;
+      colorMaterial.transparent = colorMaterial.opacity < 1;
       borderMaterial.opacity = opacity * (borderMaterial.inkAlpha ?? 1);
       borderMaterial.transparent = borderMaterial.opacity < 1;
     }
@@ -1700,20 +1689,27 @@
       }
     }
 
-    function scaleSticker(mesh, ratio) {
-      var points = mesh.ftoOriginalPoints;
-      var cx = 0,
-        cy = 0;
+    function scaledPoints(points, ratio) {
+      var center = [0, 0];
       for (var point of points) {
-        cx += point[0] / points.length;
-        cy += point[1] / points.length;
+        center[0] += point[0] / points.length;
+        center[1] += point[1] / points.length;
       }
-      mesh.geometry.vertices.forEach(function (vertex, i) {
-        vertex.position.x = cx + (points[i][0] - cx) * ratio;
-        vertex.position.y = cy + (points[i][1] - cy) * ratio;
+      return points.map(function (point) {
+        return [
+          center[0] + (point[0] - center[0]) * ratio,
+          center[1] + (point[1] - center[1]) * ratio,
+        ];
       });
-      mesh.geometry.computeCentroids();
-      mesh.geometry.computeBoundingSphere();
+    }
+
+    function resizeSticker(ink, border, inkRatio, borderRatio) {
+      var inner = scaledPoints(ink.ftoOriginalPoints, inkRatio);
+      var outer = scaledPoints(border.ftoOriginalPoints, borderRatio);
+      ink.geometry = new THREE.Ploy(inner);
+      border.geometry = new THREE.Ploy(outer, inner);
+      ink.geometry.computeBoundingSphere();
+      border.geometry.computeBoundingSphere();
     }
 
     function frameProjection(padding) {
@@ -1868,12 +1864,15 @@
         this.ratioCache = cache;
         for (var piece of cubePieces) {
           if (!piece) continue;
-          scaleSticker(piece[4], frontRatio / 0.935);
-          scaleSticker(piece[6], frontRatio / 0.935);
+          resizeSticker(piece[4], piece[6], frontRatio / 0.935, 1);
         }
         for (var copy of projections) {
-          scaleSticker(copy.border, backScale);
-          scaleSticker(copy.ink, (backRatio * backScale) / 0.935);
+          resizeSticker(
+            copy.ink,
+            copy.border,
+            (backRatio * backScale) / 0.935,
+            backScale,
+          );
         }
         render();
       },

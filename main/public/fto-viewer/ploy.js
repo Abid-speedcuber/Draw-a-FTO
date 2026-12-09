@@ -1,15 +1,17 @@
 // Extracted from cstimer's twisty.js — the polygon-to-mesh triangulator class
-THREE.Ploy = function(points) {
-  var tridata = [];
-  for (var i = 0; i < points.length; i++) {
-    tridata.push({x: points[i][0], y: points[i][1]});
-  }
+THREE.Ploy = function(points, hole) {
+  var contours = hole ? [points, hole] : [points];
+  var tridata = contours.map(function(contour) {
+    return contour.map(function(point) { return { x: point[0], y: point[1] }; });
+  });
   var myTriangulator = new PNLTRI.Triangulator();
-  var triangList = myTriangulator.triangulate_polygon([tridata]);
+  var triangList = myTriangulator.triangulate_polygon(tridata);
 
   THREE.Geometry.call(this);
-  for (var i = 0; i < points.length; i++) {
-    this.vertices.push(new THREE.Vertex(new THREE.Vector3(points[i][0], points[i][1], 0)));
+  for (var contour of contours) {
+    for (var point of contour) {
+      this.vertices.push(new THREE.Vertex(new THREE.Vector3(point[0], point[1], 0)));
+    }
   }
   for (var i = 0; i < triangList.length; i++) {
     var tri = triangList[i];

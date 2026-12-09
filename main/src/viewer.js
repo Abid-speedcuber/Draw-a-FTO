@@ -29,6 +29,10 @@ export class Viewer {
     );
     this.renderer.domElement.style.touchAction = "none";
     this.materials = [];
+    this.rearMaterials = new Map();
+    this.rearMeshes = new Map();
+    this.rearRoot = new THREE.Group();
+    this.scene.add(this.rearRoot);
     this.bodyMaterial = new THREE.MeshBasicMaterial({
       color: "#080e11",
       side: THREE.FrontSide,
@@ -105,12 +109,16 @@ export class Viewer {
     const palette = [...settings.colors];
     const rendered = state.map((s) => {
       let hex = settings.custom ? s.fill : undefined;
-      if (settings.mute && !hex)
+      if (settings.mute && !hex) {
+        const base =
+          palette[s.color] === "transparent" ? "#00000000" : palette[s.color];
         hex =
           "#" +
-          new THREE.Color(palette[s.color].slice(0, 7))
+          new THREE.Color(base.slice(0, 7))
             .lerp(new THREE.Color("#888888"), 0.75)
-            .getHexString();
+            .getHexString() +
+          base.slice(7);
+      }
       if (!hex) return s;
       let index = palette.indexOf(hex);
       if (index < 0) {
@@ -125,39 +133,70 @@ export class Viewer {
       border.length === 9 ? parseInt(border.slice(7), 16) / 255 : 1;
     this.bodyMaterial.transparent = this.bodyMaterial.opacity < 1;
     this.bodyMaterial.visible = this.bodyMaterial.opacity > 0;
-    // The inside of an opaque puzzle is hidden. With a translucent shell,
-    // the inward-facing sides of the far stickers show through the seams.
-    const stickerSide =
-      this.bodyMaterial.opacity < 1 ? THREE.DoubleSide : THREE.FrontSide;
     palette.forEach((color, i) => {
       this.materials[i] ??= new THREE.MeshBasicMaterial({
-        side: stickerSide,
+        side: THREE.FrontSide,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
       });
-      const material = this.materials[i];
-      if (material.side !== stickerSide) {
-        material.side = stickerSide;
-        material.needsUpdate = true;
-      }
       const hex = color === "transparent" ? "#00000000" : color;
       this.materials[i].color.set(hex.slice(0, 7));
       this.materials[i].opacity =
         hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1;
       this.materials[i].transparent = this.materials[i].opacity < 1;
+      this.materials[i].visible = this.materials[i].opacity > 0;
     });
     // Keep palette lengths in sync; custom sticker inks are extra simulator materials.
-    while (this.materials.length > palette.length)
-      this.materials.pop().dispose();
+    while (this.materials.length > palette.length) {
+      const material = this.materials.pop();
+      this.rearMaterials.get(material)?.dispose();
+      this.rearMaterials.delete(material);
+      material.dispose();
+    }
     this.palette = palette;
     this.geometry.gap = settings.gap;
     this.geometry.update(size, rendered);
+    this.updateRearStickers(
+      rendered.some((sticker) => this.materials[sticker.color].opacity < 1),
+    );
     this.projection.setVisible(settings.backstickers);
     this.projection.setDistances(settings.outward, settings.backward);
     this.projection.setOpacity(settings.opacity);
     this.projectionState = rendered;
     this.draw();
+  }
+  updateRearStickers(transparentInk) {
+    const showRear = this.bodyMaterial.opacity < 1 || transparentInk;
+    this.rearRoot.visible = showRear;
+    for (const rear of this.rearMeshes.values()) rear.visible = false;
+    for (const mesh of this.geometry.pool) {
+      if (!mesh.visible) continue;
+      if (mesh.material === this.bodyMaterial) {
+        mesh.renderOrder = 0;
+        continue;
+      }
+      mesh.renderOrder = 1;
+      if (!showRear) continue;
+      let rearMaterial = this.rearMaterials.get(mesh.material);
+      if (!rearMaterial) {
+        rearMaterial = mesh.material.clone();
+        this.rearMaterials.set(mesh.material, rearMaterial);
+      }
+      rearMaterial.copy(mesh.material);
+      rearMaterial.side = THREE.BackSide;
+      let rear = this.rearMeshes.get(mesh);
+      if (!rear) {
+        rear = new THREE.Mesh(mesh.geometry, rearMaterial);
+        rear.frustumCulled = false;
+        rear.renderOrder = -1;
+        this.rearMeshes.set(mesh, rear);
+        this.rearRoot.add(rear);
+      }
+      rear.geometry = mesh.geometry;
+      rear.material = rearMaterial;
+      rear.visible = true;
+    }
   }
   draw() {
     if (!this.settings) return;
@@ -214,7 +253,11 @@ export class Viewer {
             .cross(world[2].clone().sub(world[0]));
           const facesCamera =
             normal.dot(camera.position.clone().sub(world[0])) > 0;
-          if (!facesCamera && material.side === THREE.FrontSide) continue;
+          if (
+            (!facesCamera && material.side === THREE.FrontSide) ||
+            (facesCamera && material.side === THREE.BackSide)
+          )
+            continue;
           // Painter order mirrors the depth test: far stickers, near border,
           // then near stickers. The detached backsticker projections sit behind.
           order = isBody ? 2 : facesCamera ? 3 : 1;

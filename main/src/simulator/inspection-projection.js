@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { FACES, normalOf } from "./puzzle.js";
+import { insetTriangle, appendTriangleBorder } from "./sticker-surface.js";
 
 const faceIndices = new Map(
   FACES.map((face, index) => [face.normal.join(","), index]),
@@ -40,27 +41,11 @@ export function projectionGeometry(size, state, gap = 0.935, scale = 1) {
     const points = sticker.vertices.map((vertex) =>
       vertex.map((value) => (value * 2 * scale) / size),
     );
-    const center = [0, 1, 2].map(
-      (axis) => points.reduce((sum, point) => sum + point[axis], 0) / 3,
-    );
-    const ink = points.map((point) =>
-      point.map((value, axis) => center[axis] + (value - center[axis]) * gap),
-    );
+    const ink = insetTriangle(points, gap);
     face.positions.push(...ink.flat());
     face.colors.push(sticker.color);
-    // Split the border into triangle strips so its opacity is independent of the ink.
-    for (let i = 0; i < 3; i++) {
-      const j = (i + 1) % 3;
-      face.positions.push(
-        ...points[i],
-        ...points[j],
-        ...ink[j],
-        ...points[i],
-        ...ink[j],
-        ...ink[i],
-      );
-      face.colors.push(-1, -1);
-    }
+    appendTriangleBorder(face.positions, points, ink);
+    face.colors.push(-1, -1, -1, -1, -1, -1);
   }
   return faces;
 }
@@ -166,6 +151,7 @@ export class InspectionProjection {
           );
           mesh.position.copy(normals[index]).multiplyScalar(this.outward);
           mesh.frustumCulled = false;
+          mesh.renderOrder = -2;
           mesh.userData.face = index;
           this.meshes[index] = mesh;
           this.root.add(mesh);

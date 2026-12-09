@@ -475,3 +475,62 @@ test("transparent borders reveal the original far stickers in preview and SVG", 
   expect(revealed.previewPixels).toBeGreaterThan(100);
   expect(revealed.exportPixels).toBeGreaterThan(100);
 });
+
+test("face and custom sticker opacity are independent of an opaque border", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.waitForFunction(() => window.drawFTO);
+  const picker = page.locator(".pcr-app.visible");
+  const setColor = async (name, hex) => {
+    await page.getByRole("button", { name, exact: true }).click();
+    await picker.locator(".pcr-result").fill(hex);
+    await picker.locator(".pcr-save").click();
+  };
+  const alphaCoverage = () =>
+    page.evaluate(async () => {
+      const source = new Image();
+      source.src =
+        "data:image/svg+xml," + encodeURIComponent(window.drawFTO.currentSVG());
+      await source.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = source.naturalWidth;
+      canvas.height = source.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(source, 0, 0);
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let translucentPixels = 0;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] >= 126 && data[i] <= 130) translucentPixels++;
+      }
+      return translucentPixels;
+    });
+  for (const design of ["default", "ll"]) {
+    await page.selectOption("#design", design);
+    await setColor("U color", "#fafafa");
+    const before = await alphaCoverage();
+    await setColor("U color", "#fafafa80");
+    expect(await alphaCoverage()).toBeGreaterThan(before + 500);
+  }
+  await page.selectOption("#design", "default");
+  await page.click("#custom");
+  await setColor("Fill color", "#ff00ff40");
+  await page.click("#fill-mode-btn");
+  const box = await page.locator("#default-host canvas").boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  expect(
+    await page.evaluate(
+      () =>
+        window.drawFTO.state.filter(
+          (s) => s.fill?.toLowerCase() === "#ff00ff40",
+        ).length,
+    ),
+  ).toBe(1);
+  expect(
+    await page.evaluate(() =>
+      window.drawFTO
+        .currentSVG()
+        .includes('fill="#ff00ff" opacity="0.25098039215686274"'),
+    ),
+  ).toBe(true);
+});
