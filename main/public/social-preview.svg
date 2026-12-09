@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <title>Draw-a-FTO — FTOers</title>
+  <rect width="1200" height="630" fill="#111719"/>
+  <image href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPGcgc3Ryb2tlPSIjMDgwZTExIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZmlsbD0iIzAwOWFlNiIgZD0iTTggNGg0OGwtOCAxMEgxNnoiLz4KICAgIDxwYXRoIGZpbGw9IiNmZmRmMDAiIGQ9Ik04IDYwaDQ4bC04LTEwSDE2eiIvPgogICAgPHBhdGggZmlsbD0iI2ZmOGMwMCIgZD0iTTQgOHY0OGwxMC04VjE2eiIvPgogICAgPHBhdGggZmlsbD0iIzgwODA4MCIgZD0iTTYwIDh2NDhsLTEwLThWMTZ6Ii8+CiAgICA8cGF0aCBmaWxsPSIjZmFmYWZhIiBkPSJNMTAgMTBoNDRMMzIgMzJ6Ii8+CiAgICA8cGF0aCBmaWxsPSIjZmY0MDQwIiBkPSJNNTQgMTB2NDRMMzIgMzJ6Ii8+CiAgICA8cGF0aCBmaWxsPSIjMDBjODUzIiBkPSJNNTQgNTRIMTBsMjItMjJ6Ii8+CiAgICA8cGF0aCBmaWxsPSIjOWIzNmNjIiBkPSJNMTAgNTRWMTBsMjIgMjJ6Ii8+CiAgPC9nPgo8L3N2Zz4K" x="90" y="205" width="210" height="220"/>
+  <text x="350" y="339" font-family="Arial, sans-serif" font-size="84" font-weight="700" fill="#e9eeeb">Draw-a-FTO</text>
+  <text x="353" y="391" font-family="Arial, sans-serif" font-size="24" fill="#92a49d">ftoers.web.app</text>
+</svg>
