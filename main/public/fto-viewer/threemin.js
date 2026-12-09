@@ -2128,7 +2128,7 @@ THREE.Projector = function() {
 		sort && renderList.sort(painterSort);
 		return renderList
 	};
-	this.projectScene = function(scene, camera, sort) {
+	this.projectScene = function(scene, camera, sort, pixelSize) {
 		var renderList = [],
 			near = camera.near,
 			far = camera.far,
@@ -2156,6 +2156,11 @@ THREE.Projector = function() {
 				vertices = geometry.vertices;
 				faces = geometry.faces;
 				faceVertexUvs = geometry.faceVertexUvs;
+				// The border and sticker share a plane and an origin. Give both
+				// the same painter depth so the ink always covers their overlap.
+				var surfaceDepth = object.ftoStickerInk || object.ftoInkLayer
+					? _projScreenMatrix.multiplyVector3(objectMatrix.getPosition().clone()).z
+					: undefined;
 				for (v = 0, vl = vertices.length; v < vl; v++) {
 					_vertex = getNextVertexInPool();
 					_vertex.positionWorld.copy(vertices[v].position);
@@ -2177,11 +2182,18 @@ THREE.Projector = function() {
 							return { x: vertex.positionScreen.x, y: vertex.positionScreen.y };
 						});
 						start += length;
+						if (loopIndex > 0 && pixelSize && object.ftoStickerInk && object.ftoStickerInk.opacity > 0) {
+							insetStickerOpening(loop, pixelSize);
+						}
 						var area = loop.reduce(function(sum, point, i) {
 							var next = loop[(i + 1) % loop.length];
 							return sum + point.x * next.y - point.y * next.x;
 						}, 0);
 						if ((area < 0) !== (loopIndex > 0)) loop.reverse();
+						if (loopIndex === 0 && pixelSize && scene.sortProjectedFaces &&
+							object.ftoSurface !== "projection" && objectMaterials[0].opacity === 1) {
+							loop = overlapShellEdge(loop, pixelSize);
+						}
 						loops.push(loop);
 					});
 					var normalWorld = objectMatrixRotation.multiplyVector3(new THREE.Vector3(0, 0, 1));
@@ -2204,10 +2216,11 @@ THREE.Projector = function() {
 						var outline = {
 							ftoContours: loops,
 							ftoSurface: object.ftoSurface,
+							ftoInkLayer: 0,
 							meshMaterials: objectMaterials,
 							centroidWorld: centroid,
 							normalWorld: normalWorld,
-							z: depth.z,
+							z: surfaceDepth ?? depth.z,
 						};
 						if (key !== undefined) outlines[key] = outline;
 						renderList.push(outline);
@@ -2259,11 +2272,12 @@ THREE.Projector = function() {
 						for (u = 0, ul = uvs.length; u < ul; u++) _face.uvs[c][u] = uvs[u]
 					}
 					_face.ftoSurface = object.ftoSurface;
+					_face.ftoInkLayer = object.ftoInkLayer ? 1 : 0;
 					_face.meshMaterials = objectMaterials;
 					_face.faceMaterials = face.materials;
 					_face.innerLineMask = face.innerLineMask;
 					_face.overdraw = objectOverdraw;
-					_face.z = _face.centroidScreen.z;
+					_face.z = surfaceDepth ?? _face.centroidScreen.z;
 					renderList.push(_face)
 				}
 			} else if (object instanceof THREE.Line) {
@@ -2309,7 +2323,24 @@ THREE.Projector = function() {
 				}
 			}
 		}
-		sort && renderList.sort(scene.sortProjectedFaces || painterSort);
+		if (sort) renderList.sort(scene.sortProjectedFaces || painterSort);
+		if (sort && scene.sortProjectedFaces) {
+			// Fill adjacent opaque shell outlines with the same paint as a single
+			// path. Drawing separate paths antialiases their common edge twice.
+			var combined = [];
+			for (var element of renderList) {
+				var previous = combined[combined.length - 1];
+				if (previous && previous.ftoContours && element.ftoContours &&
+					previous.ftoSurface !== "projection" && element.ftoSurface !== "projection" &&
+					previous.meshMaterials[0].opacity === 1 && element.meshMaterials[0].opacity === 1 &&
+					previous.meshMaterials[0].color.hex === element.meshMaterials[0].color.hex) {
+					previous.ftoContours.push.apply(previous.ftoContours, element.ftoContours);
+				} else {
+					combined.push(element);
+				}
+			}
+			return combined;
+		}
 		return renderList
 	};
 
@@ -2350,7 +2381,56 @@ THREE.Projector = function() {
 	}
 
 	function painterSort(a, b) {
-		return b.z - a.z
+		return b.z - a.z || (a.ftoInkLayer || 0) - (b.ftoInkLayer || 0)
+	}
+
+	function overlapShellEdge(loop, pixelSize) {
+		// The cap has long edges where the sides use several segments. Overlap
+		// the edges so tiny projection differences cannot leave a subpixel slit.
+		var offsets = loop.map(function(point, index) {
+			var next = loop[(index + 1) % loop.length];
+			var dx = next.x - point.x, dy = next.y - point.y;
+			var scale = pixelSize / (Math.hypot(dx, dy) || 1);
+			return { x: dy * scale, y: -dx * scale };
+		});
+		return loop.flatMap(function(point, index) {
+			var before = offsets[(index + loop.length - 1) % loop.length];
+			var after = offsets[index];
+			return [before, after].map(function(offset) {
+				return { x: point.x + offset.x, y: point.y + offset.y };
+			});
+		});
+	}
+
+	function insetStickerOpening(loop, pixelSize) {
+		// Cover the diagonal of a pixel so the independently antialiased
+		// shapes have full coverage even along a slanted edge.
+		var center = { x: 0, y: 0 };
+		var weight = 0;
+		loop.forEach(function(point, index) {
+			// For triangles, the incenter keeps the overlap equally wide on all sides.
+			var a = loop[(index + 1) % loop.length], b = loop[(index + 2) % loop.length];
+			var w = loop.length === 3 ? Math.hypot(a.x - b.x, a.y - b.y) : 1;
+			center.x += point.x * w;
+			center.y += point.y * w;
+			weight += w;
+		});
+		if (!weight) return;
+		center.x /= weight;
+		center.y /= weight;
+		var radius = Infinity;
+		loop.forEach(function(point, index) {
+			var next = loop[(index + 1) % loop.length];
+			var dx = next.x - point.x, dy = next.y - point.y;
+			var length = Math.hypot(dx, dy);
+			if (length) radius = Math.min(radius,
+				Math.abs(dx * (center.y - point.y) - dy * (center.x - point.x)) / length);
+		});
+		var scale = Math.max(0, 1 - Math.SQRT2 * pixelSize / radius);
+		loop.forEach(function(point) {
+			point.x = center.x + (point.x - center.x) * scale;
+			point.y = center.y + (point.y - center.y) * scale;
+		});
 	}
 
 	function computeFrustum(m) {
@@ -2507,7 +2587,7 @@ THREE.CanvasRenderer = function(parameters) {
 		this.autoClear ? this.clear() : _context.setTransform(1, 0, 0, -1, _canvasWidthHalf, _canvasHeightHalf);
 		_this.data.vertices = 0;
 		_this.data.faces = 0;
-		_renderList = _projector.projectScene(scene, camera, this.sortElements);
+		_renderList = _projector.projectScene(scene, camera, this.sortElements, 1 / _canvasWidthHalf);
 		_enableLighting = scene.lights.length > 0;
 		if (_enableLighting) calculateLights(scene);
 		for (e = 0, el = _renderList.length; e < el; e++) {

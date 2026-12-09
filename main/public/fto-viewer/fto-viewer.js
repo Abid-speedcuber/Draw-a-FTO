@@ -173,6 +173,7 @@
       renderedStickerIndexes = stickerIndexesTouchedByMove("U");
 
       scene = new THREE.Scene();
+      scene.sortProjectedFaces = sortShell;
       cubeObject = new THREE.Object3D();
       scene.addObject(cubeObject);
 
@@ -200,10 +201,11 @@
         var hingeY = hingeYFromPoints(borderCords);
         borderMesh.doubleSided = true;
         borderMesh.ftoOutlineGroup = logicalFace;
+        borderMesh.ftoStickerInk = ownMat;
         borderMesh.overdraw = false;
         mesh.doubleSided = true;
+        mesh.ftoInkLayer = true;
         mesh.overdraw = false;
-        mesh.position = new THREE.Vector3(0, 0, 0.002);
         mesh.ftoOriginalPoints = cords.map(function (p) {
           return p.slice();
         });
@@ -268,8 +270,9 @@
             new THREE.MeshBasicMaterial({ color: faceColors[logicalFace] }),
           ]);
           projectedBorder.doubleSided = projectedInk.doubleSided = true;
+          projectedBorder.ftoStickerInk = projectedInk.materials[0];
+          projectedInk.ftoInkLayer = true;
           projectedBorder.ftoSurface = projectedInk.ftoSurface = "projection";
-          projectedInk.position.z = -0.002;
           projectedBorder.ftoOriginalPoints = borderCords;
           projectedInk.ftoOriginalPoints = cords;
           projection.addChild(projectedBorder);
@@ -326,16 +329,21 @@
       return half(sorted).concat(half(sorted.slice().reverse()));
     }
 
-    function sortSolidBottom(a, b) {
+    function sortShell(a, b) {
+      var splitShell = animating || topFaceXOffset || topFaceYOffset || topFaceZOffset;
+      var order = b.z - a.z || a.ftoInkLayer - b.ftoInkLayer;
+      if (splitShell && !bottomCap.visible) return order;
       function layer(face) {
         if (face.ftoSurface === "projection") return 0;
-        if (face.ftoSurface === "cap") return 2;
+        if (face.ftoSurface === "cap") return splitShell ? 2 : 3;
         var towardEye = camera.position.clone().subSelf(face.centroidWorld);
-        return face.normalWorld.dot(towardEye) > 0 ? 3 : 1;
+        var side = face.normalWorld.dot(towardEye) > 0 ? 3 : 1;
+        return splitShell ? side : side + face.ftoInkLayer;
       }
-      // For the closed shell, rear surfaces cannot paint over the cap and
-      // the cap cannot paint over near surfaces, regardless of their centroids.
-      return layer(a) - layer(b) || b.z - a.z;
+      // Keep the cap and near borders together so their shared edges are
+      // filled in one pass before the near stickers are painted.
+      return layer(a) - layer(b) ||
+        Number(b.ftoSurface === "cap") - Number(a.ftoSurface === "cap") || order;
     }
 
     function stickerIndexesTouchedByMove(move) {
@@ -1939,7 +1947,6 @@
       },
       setSolidBottom: function (enabled) {
         bottomCap.visible = enabled;
-        scene.sortProjectedFaces = enabled ? sortSolidBottom : undefined;
         render();
       },
       setBorder: function (color, backColor) {
@@ -2021,7 +2028,7 @@
       },
       exportSVG: function (size, padding, background) {
         frameProjection(padding);
-        var elements = projector.projectScene(scene, camera, true);
+        var elements = projector.projectScene(scene, camera, true, 2 / size);
         var polygons = [];
         var scale = size / 2;
         for (var i = 0; i < elements.length; i++) {

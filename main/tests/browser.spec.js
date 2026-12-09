@@ -375,26 +375,29 @@ test("auto input, visible padding, and independent front/back borders", async ({
   const withoutBackstickers = await geometry();
   expect(withoutBackstickers.copies).toBe(0);
   expect(withoutBackstickers.originals).toEqual(withBackstickers.originals);
-  const countBorderPolygons = () =>
+  const countBorderContours = () =>
     page.evaluate(() => {
       const svg = new DOMParser().parseFromString(
         window.drawFTO.currentSVG(),
         "image/svg+xml",
       );
-      return svg.querySelectorAll('path[fill="#ff00ff"]').length;
+      return [...svg.querySelectorAll('path[fill="#ff00ff"]')].reduce(
+        (count, path) => count + path.getAttribute("d").split("M").length - 1,
+        0,
+      );
     });
-  const hollowBorders = await countBorderPolygons();
+  const hollowBorders = await countBorderContours();
   await page.locator("#solidBottom").locator("..").click();
-  expect(await countBorderPolygons()).toBeGreaterThan(hollowBorders);
+  expect(await countBorderContours()).toBeGreaterThan(hollowBorders);
   await page.getByRole("button", { name: "Border color", exact: true }).click();
   const setBorderHex = async (color) => {
     await result.fill(color);
     await result.press("Tab");
   };
   await setBorderHex("#ff00ff00");
-  expect(await countBorderPolygons()).toBe(0);
+  expect(await countBorderContours()).toBe(0);
   await setBorderHex("#ff00ff80");
-  expect(await countBorderPolygons()).toBeGreaterThan(hollowBorders);
+  expect(await countBorderContours()).toBeGreaterThan(hollowBorders);
   await page.locator("header").click({ position: { x: 110, y: 20 } });
   await page.locator("#solidBottom").locator("..").click();
   const center = await page.evaluate(() => {
@@ -725,11 +728,18 @@ test("an opaque solid bottom has no seams over translucent stickers", async ({
     window.drawFTO.ll.setView([tilt.x, tilt.y, tilt.z, tilt.w]);
     const source = window.drawFTO.currentSVG();
     const svg = new DOMParser().parseFromString(source, "image/svg+xml");
-    const cap = [
-      ...svg.querySelectorAll('path[fill="#080e11"][opacity="1"]'),
-    ].find((path) => (path.getAttribute("d").match(/M/g) ?? []).length === 1);
-    if (!cap) throw new Error("The cap should be a single vector contour");
-    const outline = new Path2D(cap.getAttribute("d"));
+    const contours = [...svg.querySelectorAll('path[fill="#080e11"][opacity="1"]')]
+      .flatMap((path) => path.getAttribute("d").split("M").filter(Boolean))
+      .map((d) => {
+        const points = d.slice(0, -1).split("L").map((p) => p.split(",").map(Number));
+        const area = Math.abs(points.reduce((sum, [x, y], i) => {
+          const [nextX, nextY] = points[(i + 1) % points.length];
+          return sum + x * nextY - y * nextX;
+        }, 0));
+        return { d, area };
+      });
+    const cap = contours.sort((a, b) => b.area - a.area)[0];
+    const outline = new Path2D("M" + cap.d);
     const image = new Image();
     image.src = "data:image/svg+xml," + encodeURIComponent(source);
     await image.decode();
@@ -771,4 +781,135 @@ test("an opaque solid bottom has no seams over translucent stickers", async ({
   });
   expect(sample.checked).toBeGreaterThan(100);
   expect(sample.leaks).toBe(0);
+});
+
+test("last-layer sticker edges meet the border at oblique angles", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.selectOption("#design", "ll");
+  await page.fill("#pixels-input", "2660");
+  const results = await page.evaluate(async () => {
+    const tilt = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(1, 0, 0),
+      -0.8,
+    );
+    tilt.multiplySelf(
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.24),
+    );
+    window.drawFTO.ll.setView([tilt.x, tilt.y, tilt.z, tilt.w]);
+    const source = window.drawFTO.currentSVG();
+    const svg = new DOMParser().parseFromString(source, "image/svg+xml");
+    const green = window.drawFTO.settings.colors[3].slice(0, 7);
+    const stickers = [...svg.querySelectorAll(`polygon[fill="${green}"]`)];
+    const image = new Image();
+    image.src = "data:image/svg+xml," + encodeURIComponent(source);
+    await image.decode();
+    const exported = document.createElement("canvas");
+    exported.width = exported.height = image.width;
+    exported.getContext("2d").drawImage(image, 0, 0);
+    const live = document.querySelector("#ll-host canvas");
+    return [live, exported].map((canvas) => {
+      const { width, height } = canvas;
+      const data = canvas.getContext("2d").getImageData(0, 0, width, height).data;
+      let samples = 0;
+      let gaps = 0;
+      for (const sticker of stickers) {
+        const points = sticker.getAttribute("points").split(" ").map((point) =>
+          point.split(",").map((value) => (Number(value) * width) / image.width),
+        );
+        for (let edge = 0; edge < points.length; edge++) {
+          const [x0, y0] = points[edge];
+          const [x1, y1] = points[(edge + 1) % points.length];
+          for (let step = 1; step < 32; step++) {
+            const x = Math.floor(x0 + ((x1 - x0) * step) / 32);
+            const y = Math.floor(y0 + ((y1 - y0) * step) / 32);
+            if (x < 0 || y < 0 || x >= width || y >= height) continue;
+            samples++;
+            if (data[(y * width + x) * 4 + 3] < 254) gaps++;
+          }
+        }
+      }
+      return { samples, gaps };
+    });
+  });
+  for (const { samples, gaps } of results) {
+    expect(samples).toBeGreaterThan(60);
+    expect(gaps).toBe(0);
+  }
+});
+
+test("the opaque cap and side borders have no color seam at their join", async ({ page }) => {
+  await page.goto("/");
+  await page.selectOption("#design", "ll");
+  await page.fill("#pixels-input", "2660");
+  await page.getByRole("button", { name: "U color", exact: true }).click();
+  await page.locator(".pcr-app.visible .pcr-result").fill("#ff909040");
+  await page.locator("header").click({ position: { x: 110, y: 20 } });
+  await page.locator("#solidBottom").locator("..").click();
+  const results = await page.evaluate(async () => {
+    const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.8);
+    tilt.multiplySelf(
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.24),
+    );
+    window.drawFTO.ll.setView([tilt.x, tilt.y, tilt.z, tilt.w]);
+    const source = window.drawFTO.currentSVG();
+    const svg = new DOMParser().parseFromString(source, "image/svg+xml");
+    const paths = [...svg.querySelectorAll('path[fill="#080e11"][opacity="1"]')];
+    const border = paths.at(-1);
+    const foreground = border.getAttribute("d");
+    // The cap is the first contour of the foreground path. The side borders
+    // share that path so the rasterizer resolves their joins in one fill.
+    const cap = foreground.split("Z", 1)[0] + "Z";
+    const corners = cap.slice(1, -1).split("L").map((p) => p.split(",").map(Number));
+    const shell = new Path2D(foreground);
+    const frontStickers = [...svg.querySelectorAll("polygon")]
+      .filter((sticker) => border.compareDocumentPosition(sticker) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .map((sticker) => new Path2D("M" + sticker.getAttribute("points").replaceAll(" ", "L") + "Z"));
+    const image = new Image();
+    image.src = "data:image/svg+xml," + encodeURIComponent(source);
+    await image.decode();
+    const exported = document.createElement("canvas");
+    exported.width = exported.height = image.width;
+    const ctx = exported.getContext("2d");
+    ctx.drawImage(image, 0, 0);
+    const live = document.querySelector("#ll-host canvas");
+    return [live, exported].map((canvas) => {
+      const { width, height } = canvas;
+      const scale = image.width / width;
+      const pixels = canvas.getContext("2d").getImageData(0, 0, width, height).data;
+      let samples = 0;
+      const leaks = [];
+      corners.forEach(([x, y], index) => {
+        const [endX, endY] = corners[(index + 1) % corners.length];
+        const dx = endX - x, dy = endY - y;
+        const length = Math.hypot(dx, dy);
+        if (!length) return;
+        for (let step = 1; step < 100; step++) {
+          const px = x + dx * step / 100, py = y + dy * step / 100;
+          const nx = -dy / length * 2 * scale, ny = dx / length * 2 * scale;
+          if (!ctx.isPointInPath(shell, px + nx, py + ny) ||
+              !ctx.isPointInPath(shell, px - nx, py - ny)) continue;
+          const xPixel = Math.floor(px / scale), yPixel = Math.floor(py / scale);
+          const overlapsSticker = frontStickers.some((sticker) =>
+            [0, 0.5, 1].some((dx) => [0, 0.5, 1].some((dy) =>
+              ctx.isPointInPath(sticker, (xPixel + dx) * scale, (yPixel + dy) * scale),
+            )),
+          );
+          if (overlapsSticker) continue;
+          const pixel = (yPixel * width + xPixel) * 4;
+          samples++;
+          if (pixels[pixel] !== 8 || pixels[pixel + 1] !== 14 ||
+              pixels[pixel + 2] !== 17 || pixels[pixel + 3] !== 255) {
+            leaks.push({ index, step, rgba: Array.from(pixels.slice(pixel, pixel + 4)) });
+          }
+        }
+      });
+      return { samples, leaks };
+    });
+  });
+  for (const { samples, leaks } of results) {
+    expect(samples).toBeGreaterThan(20);
+    expect(leaks).toEqual([]);
+  }
 });
