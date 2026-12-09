@@ -1805,12 +1805,14 @@
     renderer = new THREE.CanvasRenderer();
     projector = new THREE.Projector();
     canvas = renderer.domElement;
-    canvas.style.cursor = mode === "pan" ? "grab" : "crosshair";
+    if (!options.externalControls)
+      canvas.style.cursor = mode === "pan" ? "grab" : "crosshair";
     canvas.style.touchAction = "none";
     canvas.style.userSelect = "none";
     canvas.draggable = false;
     container.innerHTML = "";
-    container.style.cursor = mode === "pan" ? "grab" : "crosshair";
+    if (!options.externalControls)
+      container.style.cursor = mode === "pan" ? "grab" : "crosshair";
     container.style.touchAction = "none";
     container.style.userSelect = "none";
     container.appendChild(canvas);
@@ -2024,7 +2026,7 @@
         } else {
           clearSwapSelection();
         }
-        if (canvas) {
+        if (canvas && !options.externalControls) {
           canvas.style.cursor = mode === "pan" ? "grab" : "crosshair";
           container.style.cursor = mode === "pan" ? "grab" : "crosshair";
         }

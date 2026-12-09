@@ -140,7 +140,7 @@ for (const el of [$("padding-slider"), $("padding-input")]) {
     if (document.activeElement !== el) hidePadding();
   });
 }
-const viewer = new Viewer($("default-host"), pick, () => save());
+const viewer = new Viewer($("default-host"), editSticker, () => save());
 let toastTimer;
 function flashBtn(message, warning = false) {
   const toast = $("toast");
@@ -159,6 +159,7 @@ function save() {
         mode,
         stickers: state,
         custom,
+        fill,
         recents,
         llState: ll?.getFacelets(),
         llPalette: ll?.getPalette(),
@@ -193,27 +194,13 @@ function initLL() {
     externalControls: true,
     resolveAlgorithm: resolveInputAlgorithm,
     faceColors: llColors(),
-    onPaint: (_, color, facelet) => {
-      if (tool === "pick") {
-        fill = ll.getPalette()[color];
-        if (typeof fill === "number")
-          fill = "#" + Number(fill).toString(16).padStart(6, "0");
-        fillPicker.setColor(fill);
-        setTool("fill");
-        return false;
-      }
-      snapshot();
-      state = state.map((s) =>
-        bridge.faceletFor(s) === facelet
-          ? { ...s, fill: tool === "unfill" ? undefined : fill }
-          : s,
+    onPaint: (_, _color, facelet) => {
+      const sticker = state.find(
+        (candidate) => bridge.faceletFor(candidate) === facelet,
       );
-      if (tool === "fill") {
-        recents = [fill, ...recents.filter((c) => c !== fill)].slice(0, 6);
-        updateRecents();
-      }
-      queueMicrotask(draw);
-      return tool === "unfill" ? "unfill" : fill;
+      if (sticker) editSticker(sticker);
+      // The editor owns the paint state for both renderers.
+      return false;
     },
     onFacelets: () => {
       if (!llUpdating) save();
@@ -231,9 +218,9 @@ function initLL() {
     ll.setZoom(llControls.radius / 10);
     save();
   });
-  llControls.addEventListener("tap", (e) =>
-    ll.paintTap(e.x, e.y, e.shiftKey, e.ctrlKey),
-  );
+  llControls.addEventListener("tap", (e) => {
+    if (e.button === 0) ll.paintTap(e.x, e.y, e.shiftKey, e.ctrlKey);
+  });
 }
 function syncLL() {
   if (!ll) return;
@@ -343,60 +330,86 @@ function apply() {
     save();
   }
 }
-function pick(sticker) {
-  if (!custom || tool === "orbit") return;
+function selectFillColor(color, syncPicker = true) {
+  fill = color === "transparent" ? "#00000000" : color.toLowerCase();
+  if (syncPicker) fillPicker.setColor(fill, true);
+  setTool("fill");
+  save();
+}
+function editSticker(sticker, event) {
+  if (!custom || tool === "orbit" || (event && event.button !== 0)) return;
   if (tool === "pick") {
-    fill = sticker.fill ?? settings.colors[sticker.color];
-    fillPicker.setColor(fill);
-    setTool("fill");
+    selectFillColor(sticker.fill ?? settings.colors[sticker.color]);
     return;
   }
+  const nextFill = tool === "unfill" ? undefined : fill;
+  if (sticker.fill?.toLowerCase() === nextFill) return;
   snapshot();
-  state = state.map((s) =>
-    s.id === sticker.id
-      ? { ...s, fill: tool === "unfill" ? undefined : fill }
-      : s,
+  state = state.map((item) =>
+    item.id === sticker.id ? { ...item, fill: nextFill } : item,
   );
   if (tool === "fill") {
-    recents = [fill, ...recents.filter((c) => c !== fill)].slice(0, 6);
+    recents = [
+      fill,
+      ...recents.filter((color) => color.toLowerCase() !== fill),
+    ].slice(0, 6);
     updateRecents();
   }
   draw();
 }
 function updateRecents() {
   for (let i = 0; i < 6; i++) {
-    const el = $("ctb-recent-" + i);
-    el.classList.toggle("empty", !recents[i]);
-    el.style.background = recents[i] ?? "";
-    el.onclick = () => {
-      if (recents[i]) {
-        fill = recents[i];
-        fillPicker.setColor(fill);
-        setTool("fill");
-      }
-    };
+    const slot = $("ctb-recent-" + i);
+    const color = recents[i];
+    slot.disabled = !color;
+    slot.classList.toggle("empty", !color);
+    slot.classList.toggle(
+      "active-recent",
+      tool === "fill" && color?.toLowerCase() === fill,
+    );
+    slot.style.background = color ?? "";
   }
+}
+for (let i = 0; i < 6; i++) {
+  $("ctb-recent-" + i).onclick = () => {
+    if (recents[i]) selectFillColor(recents[i]);
+  };
 }
 function setTool(value) {
   tool = value;
-  for (const [id, t] of [
+  for (const [id, toolName] of [
     ["fill-mode-btn", "fill"],
     ["fill-pick-btn", "pick"],
     ["fill-unfill-btn", "unfill"],
-  ])
-    $(id).classList.toggle("active", tool === t);
+  ]) {
+    $(id).classList.toggle("active", tool === toolName);
+    $(id).setAttribute("aria-pressed", String(tool === toolName));
+  }
+  $("viewport-canvas").dataset.paintTool = tool;
+  updateRecents();
   if (ll) ll.setMode(tool === "orbit" ? "pan" : "paint");
 }
+let openPicker;
+$("viewport-canvas").addEventListener("pointerdown", () => openPicker?.hide(), {
+  capture: true,
+});
 function picker(element, color, onChange) {
   const p = Pickr.create({
     el: element,
     theme: "nano",
+    defaultRepresentation: "RGBA",
     default: color === "transparent" ? "rgba(0,0,0,0)" : color,
     components: {
       preview: true,
       opacity: true,
       hue: true,
-      interaction: { hex: true, rgba: true, input: true, save: true },
+      interaction: {
+        hex: false,
+        rgba: false,
+        input: true,
+        save: false,
+        clear: false,
+      },
     },
   });
   const button = p.getRoot().button;
@@ -404,20 +417,24 @@ function picker(element, color, onChange) {
     button.closest(".scheme-row")?.querySelector(".scheme-face-label")
       ?.textContent ?? "Fill";
   button.setAttribute("aria-label", name + " color");
-  p.on("change", (c) => onChange(c ? c.toHEXA().toString() : "transparent"));
-  p.on("save", () => p.hide());
+  p.on("change", (c) => {
+    p.applyColor(true);
+    onChange(c ? c.toHEXA().toString() : "transparent");
+  });
+  p.on("show", () => {
+    if (openPicker !== p) openPicker?.hide();
+    openPicker = p;
+    button.classList.add("pcr-open");
+  });
+  p.on("hide", () => {
+    if (openPicker === p) openPicker = undefined;
+    button.classList.remove("pcr-open");
+  });
   return p;
 }
-const fillPicker = picker("#fill-pickr-el", fill, (color) => {
-  fill = color;
-  if (ll) {
-    const colors = llColors();
-    const index = colors.findIndex(
-      (c) => c.toLowerCase() === color.toLowerCase(),
-    );
-    ll.setColor(index >= 0 ? index : 8);
-  }
-});
+const fillPicker = picker("#fill-pickr-el", fill, (color) =>
+  selectFillColor(color, false),
+);
 const colorPickers = FACES.map((face, index) => {
   const name = FACES.find((f) =>
     DEFAULT_CIF_FRAME.normals[FACES.findIndex((x) => x.name === f.name)].every(
@@ -604,9 +621,11 @@ function setCustom(value) {
 $("custom").onclick = () => setCustom(true);
 $("classical").onclick = () => setCustom(false);
 $("fill-mode-btn").onclick = () => setTool(tool === "fill" ? "orbit" : "fill");
-$("fill-pick-btn").onclick = () => setTool("pick");
-$("fill-unfill-btn").onclick = () => setTool("unfill");
+$("fill-pick-btn").onclick = () => setTool(tool === "pick" ? "orbit" : "pick");
+$("fill-unfill-btn").onclick = () =>
+  setTool(tool === "unfill" ? "orbit" : "unfill");
 $("fill-reset-btn").onclick = () => {
+  if (!state.some((sticker) => sticker.fill)) return;
   snapshot();
   state = state.map(({ fill, ...s }) => s);
   draw();
@@ -706,6 +725,7 @@ function share() {
       mode,
       stickers: state,
       custom,
+      fill,
       recents,
       llState: ll?.getFacelets(),
       llPalette: ll?.getPalette(),
@@ -799,6 +819,10 @@ try {
   if (Number.isFinite(restored?.radius))
     viewer.controls.radius = restored.radius;
   viewer.controls.update();
+  if (/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(restored?.fill ?? "")) {
+    fill = restored.fill.toLowerCase();
+    fillPicker.setColor(fill, true);
+  }
   if (restored?.recents) {
     recents = restored.recents;
     updateRecents();
@@ -818,6 +842,7 @@ try {
     llControls.rotation.fromArray(restored.llView);
   }
 } catch {}
+setTool("orbit");
 draw();
 window.drawFTO = {
   viewer,

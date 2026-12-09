@@ -153,3 +153,17 @@
   max-width: calc(100vw - 2rem);
   white-space: normal;
 }
+
+#viewport-canvas[data-paint-tool="fill"] canvas {
+  cursor:
+    url("/img/cursor-fill.svg") 1 19,
+    crosshair;
+}
+#viewport-canvas[data-paint-tool="unfill"] canvas {
+  cursor:
+    url("/img/cursor-unfill.svg") 1 7,
+    crosshair;
+}
+#viewport-canvas[data-paint-tool="pick"] canvas {
+  cursor: crosshair;
+}

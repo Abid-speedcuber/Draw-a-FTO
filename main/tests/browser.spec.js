@@ -52,26 +52,60 @@ test("renders both designs, all sizes, notation and image exports", async ({
   expect(errors).toEqual([]);
 });
 
-test("Classical and Custom preserve their own colors, undo paint, and reload", async ({
+test("Custom paint follows Pickr, recent colors, and undo in both designs", async ({
   page,
 }) => {
   await page.goto("/");
   await page.waitForFunction(() => window.drawFTO);
   await page.click("#custom");
-  await page.click("#fill-mode-btn");
-  const box = await page.locator("#default-host canvas").boundingBox();
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  expect(
-    await page.evaluate(() => window.drawFTO.state.some((s) => s.fill)),
-  ).toBe(true);
+  const fillSwatch = page.getByRole("button", {
+    name: "Fill color",
+    exact: true,
+  });
+  const picker = page.locator(".pcr-app.visible");
+  const fillTool = page.locator("#fill-mode-btn");
+  const paint = async (design, dy = 0) => {
+    const box = await page.locator(`#${design}-host canvas`).boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2 + dy);
+  };
+  const fills = () =>
+    page.evaluate(() =>
+      window.drawFTO.state.flatMap((sticker) => sticker.fill ?? []),
+    );
+  const color = "#12bcde80";
+  await fillSwatch.click();
+  await expect(picker.locator(".pcr-result")).toHaveValue(/^rgba\(/i);
+  await expect(picker.locator(".pcr-save:visible, .pcr-type:visible")).toHaveCount(0);
+  await picker.locator(".pcr-result").fill(color);
+  await expect(fillTool).toHaveAttribute("aria-pressed", "true");
+  const cursor = (design) =>
+    page
+      .locator(`#${design}-host canvas`)
+      .evaluate((el) => getComputedStyle(el).cursor);
+  expect(await cursor("default")).toContain("cursor-fill.svg");
+  await paint("default");
+  await expect(picker).toBeHidden();
+  expect(await fills()).toEqual([color]);
+  await expect(page.locator("#ctb-recent-0")).toHaveClass(/active-recent/);
+  await page.click("#fill-pick-btn");
+  await paint("default");
+  await expect(fillTool).toHaveAttribute("aria-pressed", "true");
+  expect(await fills()).toEqual([color]);
+  await page.click("#fill-unfill-btn");
+  await page.click("#fill-unfill-btn");
+  await expect(page.locator("#fill-unfill-btn")).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  await page.click("#fill-unfill-btn");
+  expect(await cursor("default")).toContain("cursor-unfill.svg");
+  await paint("default");
+  expect(await fills()).toEqual([]);
   await page.click("#ctb-undo");
-  expect(
-    await page.evaluate(() => window.drawFTO.state.some((s) => s.fill)),
-  ).toBe(false);
+  expect(await fills()).toEqual([color]);
   await page.click("#ctb-redo");
-  expect(
-    await page.evaluate(() => window.drawFTO.state.some((s) => s.fill)),
-  ).toBe(true);
+  expect(await fills()).toEqual([]);
+  await page.click("#ctb-undo");
   await page.click("#classical");
   expect(await page.evaluate(() => window.drawFTO.viewer.settings.custom)).toBe(
     false,
@@ -79,18 +113,18 @@ test("Classical and Custom preserve their own colors, undo paint, and reload", a
   await page.click("#custom");
   await page.reload();
   await expect(page.locator("#custom-toolbar")).toBeVisible();
-  expect(
-    await page.evaluate(() => window.drawFTO.state.some((s) => s.fill)),
-  ).toBe(true);
+  expect(await fills()).toEqual([color]);
   await page.selectOption("#design", "ll");
-  await page.click("#fill-mode-btn");
-  const llbox = await page.locator("#ll-host canvas").boundingBox();
   await page.click("#fill-reset-btn");
+  expect(await fills()).toEqual([]);
+  await page.keyboard.press("1");
+  await expect(fillTool).toHaveAttribute("aria-pressed", "true");
   const before = await page.evaluate(() => window.drawFTO.ll.getFacelets());
-  await page.mouse.click(
-    llbox.x + llbox.width / 2,
-    llbox.y + llbox.height / 2 - 30,
-  );
+  expect(await cursor("ll")).toContain("cursor-fill.svg");
+  await fillSwatch.click();
+  await paint("ll", -30);
+  await expect(picker).toBeHidden();
+  expect(await fills()).toEqual([color]);
   expect(
     await page.evaluate(() => window.drawFTO.ll.getFacelets()),
   ).not.toEqual(before);
@@ -98,8 +132,8 @@ test("Classical and Custom preserve their own colors, undo paint, and reload", a
   expect(await page.evaluate(() => window.drawFTO.ll.getFacelets())).toEqual(
     before,
   );
-  await page.screenshot({ path: "/tmp/draw-fto-custom.png" });
 });
+
 test("XLSX input generates a workbook with embedded images", async ({
   page,
 }) => {
@@ -354,7 +388,7 @@ test("auto input, visible padding, and independent front/back borders", async ({
   expect(await countBorderPolygons()).toBe(0);
   await setBorderHex("#ff00ff80");
   expect(await countBorderPolygons()).toBeGreaterThan(hollowBorders);
-  await page.locator(".pcr-app.visible .pcr-save").click();
+  await page.locator("header").click({ position: { x: 110, y: 20 } });
   await page.locator("#solidBottom").locator("..").click();
   const center = await page.evaluate(() => {
     const svg = new DOMParser().parseFromString(
@@ -432,7 +466,7 @@ test("transparent borders reveal the original far stickers in preview and SVG", 
   await page.getByRole("button", { name: "Border color", exact: true }).click();
   const picker = page.locator(".pcr-app.visible");
   await picker.locator(".pcr-result").fill("#080e1100");
-  await picker.locator(".pcr-save").click();
+  await page.locator("header").click({ position: { x: 110, y: 20 } });
   const revealed = await page.evaluate(async (before) => {
     const { viewer, settings, currentSVG } = window.drawFTO;
     const opaqueColors = new Set(
@@ -485,7 +519,7 @@ test("face and custom sticker opacity are independent of an opaque border", asyn
   const setColor = async (name, hex) => {
     await page.getByRole("button", { name, exact: true }).click();
     await picker.locator(".pcr-result").fill(hex);
-    await picker.locator(".pcr-save").click();
+    await page.locator("header").click({ position: { x: 110, y: 20 } });
   };
   const solidRedPixels = () =>
     page.evaluate(() => {
@@ -515,7 +549,7 @@ test("face and custom sticker opacity are independent of an opaque border", asyn
   const track = await slider.boundingBox();
   await slider.click({ position: { x: track.width / 4, y: track.height / 2 } });
   await expect.poll(solidRedPixels).toBeLessThan(opaqueRed / 4);
-  await picker.locator(".pcr-save").click();
+  await page.locator("header").click({ position: { x: 110, y: 20 } });
   await setColor("R color", "#ff4040");
   await expect.poll(solidRedPixels).toBe(opaqueRed);
   const alphaCoverage = () =>
@@ -546,7 +580,10 @@ test("face and custom sticker opacity are independent of an opaque border", asyn
   await page.selectOption("#design", "default");
   await page.click("#custom");
   await setColor("Fill color", "#ff00ff40");
-  await page.click("#fill-mode-btn");
+  await expect(page.locator("#fill-mode-btn")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
   const box = await page.locator("#default-host canvas").boundingBox();
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   expect(
