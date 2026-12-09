@@ -8,6 +8,7 @@ THREE.Ploy = function(points, hole) {
   var triangList = myTriangulator.triangulate_polygon(tridata);
 
   THREE.Geometry.call(this);
+  if (hole) this.ftoContourLengths = [points.length, hole.length];
   for (var contour of contours) {
     for (var point of contour) {
       this.vertices.push(new THREE.Vertex(new THREE.Vector3(point[0], point[1], 0)));

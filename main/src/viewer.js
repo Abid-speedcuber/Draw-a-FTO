@@ -31,7 +31,6 @@ export class Viewer {
       alpha: true,
       preserveDrawingBuffer: true,
     });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     host.replaceChildren(this.renderer.domElement);
     this.renderer.domElement.setAttribute(
@@ -110,7 +109,16 @@ export class Viewer {
     if (!width || !height) return;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height);
+    const resolution = Math.min(
+      this.settings?.pixels ?? Infinity,
+      Math.round(Math.min(width, height) * Math.min(devicePixelRatio, 2)),
+    );
+    if (
+      this.renderer.domElement.width !== resolution ||
+      this.renderer.domElement.height !== resolution
+    ) {
+      this.renderer.setSize(resolution, resolution, false);
+    }
     this.draw();
   }
   update(size, state, settings) {
@@ -235,6 +243,7 @@ export class Viewer {
     camera.updateMatrixWorld();
     this.scene.updateMatrixWorld(true);
     const triangles = [];
+    const borderPaths = [];
     const pad = 1 + this.settings.padding / 100;
     this.scene.traverseVisible((mesh) => {
       if (!mesh.isMesh) return;
@@ -290,6 +299,10 @@ export class Viewer {
               `${(((p.x / pad + 1) * pixels) / 2).toFixed(3)},${(((1 - p.y / pad) * pixels) / 2).toFixed(3)}`,
           )
           .join(" ");
+        if (isBody) {
+          borderPaths.push("M" + points.replaceAll(" ", "L") + "Z");
+          continue;
+        }
         const color =
           material.vertexColors && colors
             ? new THREE.Color().fromBufferAttribute(colors, ids[0])
@@ -301,6 +314,13 @@ export class Viewer {
         });
       }
     });
+    if (borderPaths.length) {
+      triangles.push({
+        order: 2,
+        depth: 0,
+        xml: `<path d="${borderPaths.join("")}" fill="#${this.bodyMaterial.color.getHexString()}" opacity="${this.bodyMaterial.opacity}"/>`,
+      });
+    }
     triangles.sort((a, b) => a.order - b.order || a.depth - b.depth);
     const bg =
       this.settings.background === "transparent"

@@ -110,10 +110,7 @@ $("scramble-input").value = input;
 $("scramble-input").placeholder = "R U R’ U’ · r · Rs · {U,F}";
 function fitPreview() {
   const box = $("viewport-canvas").getBoundingClientRect();
-  const side = Math.max(
-    120,
-    Math.min(settings.pixels, box.width - 40, box.height - 40),
-  );
+  const side = Math.max(120, Math.min(600, box.width - 40, box.height - 40));
   $("canvas-inner").style.width = side + "px";
   $("canvas-inner").style.height = side + "px";
   $("canvas-inner").dataset.imageSize =
@@ -281,8 +278,8 @@ function draw() {
       }
       syncLL();
       ll.setPadding(settings.padding);
+      ll.setPreviewPixels(settings.pixels);
     });
-    window.dispatchEvent(new Event("resize"));
   } else {
     viewer.update(settings.size, state, {
       ...settings,
@@ -616,7 +613,6 @@ function setCustom(value) {
   $("classical").classList.toggle("active", !value);
   if (!value) setTool("orbit");
   draw();
-  window.dispatchEvent(new Event("resize"));
 }
 $("custom").onclick = () => setCustom(true);
 $("classical").onclick = () => setCustom(false);

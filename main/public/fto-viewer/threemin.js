@@ -2133,6 +2133,7 @@ THREE.Projector = function() {
 			near = camera.near,
 			far = camera.far,
 			o, ol, v, vl, f, fl, n, nl, c, cl, u, ul, objects, object, objectMatrix, objectMatrixRotation, objectMaterials, objectOverdraw, geometry, vertices, vertex, vertexPositionScreen, faces, face, faceVertexNormals, normal, faceVertexUvs, uvs, v1, v2, v3, v4;
+		var outlines = Object.create(null);
 		_face3Count = 0;
 		_face4Count = 0;
 		_lineCount = 0;
@@ -2164,6 +2165,54 @@ THREE.Projector = function() {
 					_vertex.positionScreen.x /= _vertex.positionScreen.w;
 					_vertex.positionScreen.y /= _vertex.positionScreen.w;
 					_vertex.visible = _vertex.positionScreen.z > near && _vertex.positionScreen.z < far
+				}
+				// Fill coplanar border contours together so antialiasing never
+				// creates gaps between individually composited triangles.
+				if (geometry.ftoContourLengths && object.doubleSided &&
+					_vertexPool.slice(0, vl).every(function(vertex) { return vertex.visible; })) {
+					var loops = [], start = 0, centroid = new THREE.Vector3();
+					geometry.ftoContourLengths.forEach(function(length, loopIndex) {
+						var loop = _vertexPool.slice(start, start + length).map(function(vertex) {
+							if (loopIndex === 0) centroid.addSelf(vertex.positionWorld);
+							return { x: vertex.positionScreen.x, y: vertex.positionScreen.y };
+						});
+						start += length;
+						var area = loop.reduce(function(sum, point, i) {
+							var next = loop[(i + 1) % loop.length];
+							return sum + point.x * next.y - point.y * next.x;
+						}, 0);
+						if ((area < 0) !== (loopIndex > 0)) loop.reverse();
+						loops.push(loop);
+					});
+					var normalWorld = objectMatrixRotation.multiplyVector3(new THREE.Vector3(0, 0, 1));
+					var key = undefined;
+					if (object.ftoOutlineGroup !== undefined) {
+						var distance = normalWorld.dot(_vertexPool[0].positionWorld);
+						var plane = [normalWorld.x, normalWorld.y, normalWorld.z, distance].map(function(value) {
+							return Math.round(value * 1e7);
+						});
+						var ink = objectMaterials[0];
+						key = [object.ftoOutlineGroup, ink.color.hex, ink.opacity].concat(plane).join(":");
+					}
+					var existing = key === undefined ? null : outlines[key];
+					if (existing) {
+						existing.ftoContours.push.apply(existing.ftoContours, loops);
+					} else {
+						centroid.multiplyScalar(1 / geometry.ftoContourLengths[0]);
+						var depth = centroid.clone();
+						_projScreenMatrix.multiplyVector3(depth);
+						var outline = {
+							ftoContours: loops,
+							ftoSurface: object.ftoSurface,
+							meshMaterials: objectMaterials,
+							centroidWorld: centroid,
+							normalWorld: normalWorld,
+							z: depth.z,
+						};
+						if (key !== undefined) outlines[key] = outline;
+						renderList.push(outline);
+					}
+					continue;
 				}
 				for (f = 0, fl = faces.length; f < fl; f++) {
 					face = faces[f];
@@ -2209,6 +2258,7 @@ THREE.Projector = function() {
 						if (!uvs) continue;
 						for (u = 0, ul = uvs.length; u < ul; u++) _face.uvs[c][u] = uvs[u]
 					}
+					_face.ftoSurface = object.ftoSurface;
 					_face.meshMaterials = objectMaterials;
 					_face.faceMaterials = face.materials;
 					_face.innerLineMask = face.innerLineMask;
@@ -2259,7 +2309,7 @@ THREE.Projector = function() {
 				}
 			}
 		}
-		sort && renderList.sort(painterSort);
+		sort && renderList.sort(scene.sortProjectedFaces || painterSort);
 		return renderList
 	};
 
@@ -2463,7 +2513,24 @@ THREE.CanvasRenderer = function(parameters) {
 		for (e = 0, el = _renderList.length; e < el; e++) {
 			element = _renderList[e];
 			_bboxRect.empty();
-			if (element instanceof THREE.RenderableParticle) {
+			if (element.ftoContours) {
+				material = element.meshMaterials[0];
+				if (material.opacity === 0) continue;
+				setOpacity(material.opacity);
+				setBlending(material.blending);
+				setFillStyle(material.color);
+				_context.beginPath();
+				element.ftoContours.forEach(function(loop) {
+					loop.forEach(function(point, index) {
+						var x = point.x * _canvasWidthHalf, y = point.y * _canvasHeightHalf;
+						_bboxRect.addPoint(x, y);
+						if (index === 0) _context.moveTo(x, y);
+						else _context.lineTo(x, y);
+					});
+					_context.closePath();
+				});
+				if (_clipRect.instersects(_bboxRect)) _context.fill();
+			} else if (element instanceof THREE.RenderableParticle) {
 				_v1 = element;
 				_v1.x *= _canvasWidthHalf;
 				_v1.y *= _canvasHeightHalf;

@@ -63,6 +63,7 @@
     var bottomCap;
     var renderDeferred = false;
     var previewPadding = 0;
+    var previewPixels = Infinity;
     var scene;
     var camera;
     var renderer;
@@ -198,6 +199,7 @@
         var mesh = new THREE.Mesh(new THREE.Ploy(cords), [ownMat]);
         var hingeY = hingeYFromPoints(borderCords);
         borderMesh.doubleSided = true;
+        borderMesh.ftoOutlineGroup = logicalFace;
         borderMesh.overdraw = false;
         mesh.doubleSided = true;
         mesh.overdraw = false;
@@ -266,6 +268,7 @@
             new THREE.MeshBasicMaterial({ color: faceColors[logicalFace] }),
           ]);
           projectedBorder.doubleSided = projectedInk.doubleSided = true;
+          projectedBorder.ftoSurface = projectedInk.ftoSurface = "projection";
           projectedInk.position.z = -0.002;
           projectedBorder.ftoOriginalPoints = borderCords;
           projectedInk.ftoOriginalPoints = cords;
@@ -283,20 +286,56 @@
 
       // The U slice's open rim is horizontal in the diagram's local coordinates.
       // Join its actual cut vertices so the cap meets the perimeter stickers.
-      var perimeter = [...rim.values()].sort(function (a, b) {
-        return Math.atan2(a[1], a[0]) - Math.atan2(b[1], b[0]);
-      });
+      var perimeter = convexRim([...rim.values()]);
       bottomCap = new THREE.Mesh(new THREE.Ploy(perimeter), [
         new THREE.MeshBasicMaterial({ color: 0x080e11 }),
       ]);
+      bottomCap.geometry.ftoContourLengths = [perimeter.length];
       bottomCap.rotation.x = Math.PI / 2;
       bottomCap.position.y = cutPlane.dis;
       bottomCap.doubleSided = true;
+      bottomCap.ftoSurface = "cap";
       bottomCap.visible = false;
       cubeObject.addChild(bottomCap);
 
       cubeObject.scale = new THREE.Vector3(0.62, 0.62, 0.62);
       updateOrbit();
+    }
+
+    function convexRim(points) {
+      var sorted = points.sort(function (a, b) {
+        return a[0] - b[0] || a[1] - b[1];
+      });
+      function half(path) {
+        var hull = [];
+        for (var point of path) {
+          while (hull.length >= 2) {
+            var a = hull[hull.length - 2],
+              b = hull[hull.length - 1];
+            var turn =
+              (b[0] - a[0]) * (point[1] - a[1]) -
+              (b[1] - a[1]) * (point[0] - a[0]);
+            if (turn > 1e-7) break;
+            hull.pop();
+          }
+          hull.push(point);
+        }
+        hull.pop();
+        return hull;
+      }
+      return half(sorted).concat(half(sorted.slice().reverse()));
+    }
+
+    function sortSolidBottom(a, b) {
+      function layer(face) {
+        if (face.ftoSurface === "projection") return 0;
+        if (face.ftoSurface === "cap") return 2;
+        var towardEye = camera.position.clone().subSelf(face.centroidWorld);
+        return face.normalWorld.dot(towardEye) > 0 ? 3 : 1;
+      }
+      // For the closed shell, rear surfaces cannot paint over the cap and
+      // the cap cannot paint over near surfaces, regardless of their centroids.
+      return layer(a) - layer(b) || b.z - a.z;
     }
 
     function stickerIndexesTouchedByMove(move) {
@@ -1731,15 +1770,20 @@
         top = -Infinity;
       for (var element of elements) {
         if (
-          !element.v3 ||
+          (!element.v3 && !element.ftoContours) ||
           !element.meshMaterials.some(function (mat) {
             return mat.opacity > 0;
           })
         )
           continue;
-        for (var vertex of [element.v1, element.v2, element.v3, element.v4]) {
-          if (!vertex) continue;
-          var point = vertex.positionScreen;
+        var points = element.ftoContours
+          ? element.ftoContours.flat()
+          : [element.v1, element.v2, element.v3, element.v4]
+              .filter(Boolean)
+              .map(function (vertex) {
+                return vertex.positionScreen;
+              });
+        for (var point of points) {
           left = Math.min(left, point.x);
           right = Math.max(right, point.x);
           bottom = Math.min(bottom, point.y);
@@ -1766,11 +1810,15 @@
         return;
       }
       var rect = canvas.parentElement.getBoundingClientRect();
-      var size = Math.max(
-        1,
-        Math.round(Math.min(rect.width, rect.height || rect.width)),
+      if (!rect.width || !rect.height) return;
+      var size = Math.min(
+        previewPixels,
+        Math.round(
+          Math.min(rect.width, rect.height) * Math.min(devicePixelRatio, 2),
+        ),
       );
-      renderer.setSize(size, size);
+      if (canvas.width !== size || canvas.height !== size)
+        renderer.setSize(size, size);
       render();
     }
 
@@ -1825,7 +1873,8 @@
       unbindKeyboard = enabled ? bindKeyboard() : function () {};
     }
     setKeyboardEnabled(options.keyboard !== false);
-    window.addEventListener("resize", resize);
+    var resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(container);
     resize();
     notifyState();
     notifyCenterTargets();
@@ -1890,6 +1939,7 @@
       },
       setSolidBottom: function (enabled) {
         bottomCap.visible = enabled;
+        scene.sortProjectedFaces = enabled ? sortSolidBottom : undefined;
         render();
       },
       setBorder: function (color, backColor) {
@@ -1961,6 +2011,10 @@
         updateOrbit();
         render();
       },
+      setPreviewPixels: function (pixels) {
+        previewPixels = pixels;
+        resize();
+      },
       setPadding: function (padding) {
         previewPadding = padding;
         render();
@@ -1972,6 +2026,38 @@
         var scale = size / 2;
         for (var i = 0; i < elements.length; i++) {
           var e = elements[i];
+          if (e.ftoContours) {
+            var outlineMaterial = e.meshMaterials[0];
+            if (!outlineMaterial.opacity) continue;
+            var path = e.ftoContours
+              .map(function (loop) {
+                return (
+                  "M" +
+                  loop
+                    .map(function (point) {
+                      return (
+                        size / 2 +
+                        point.x * scale +
+                        "," +
+                        (size / 2 - point.y * scale)
+                      );
+                    })
+                    .join("L") +
+                  "Z"
+                );
+              })
+              .join("");
+            polygons.push(
+              '<path d="' +
+                path +
+                '" fill="#' +
+                ("000000" + outlineMaterial.color.hex.toString(16)).slice(-6) +
+                '" opacity="' +
+                outlineMaterial.opacity +
+                '"/>',
+            );
+            continue;
+          }
           if (!e.v1 || !e.v3) continue;
           var vertices = [e.v1, e.v2, e.v3];
           if (e.v4) vertices.push(e.v4);
@@ -2114,7 +2200,7 @@
           mouseCleanup[i]();
         }
         unbindKeyboard();
-        window.removeEventListener("resize", resize);
+        resizeObserver.disconnect();
         if (canvas && canvas.parentElement) {
           canvas.parentElement.removeChild(canvas);
         }
