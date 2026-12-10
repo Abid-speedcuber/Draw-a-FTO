@@ -393,7 +393,7 @@ THREE.Ray.prototype = {
 	},
 	intersectObject: function(object) {
 		if (object instanceof THREE.Particle) {
-			var distance = distanceFromIntersection(this.origin, this.direction, object);
+			var distance = distanceFromIntersection(this.origin, this.direction, object.position);
 			if (!distance || distance >
 				object.scale.x) return [];
 			return [{
@@ -403,8 +403,13 @@ THREE.Ray.prototype = {
 				object: object
 			}]
 		} else if (object instanceof THREE.Mesh) {
-			var distance = distanceFromIntersection(this.origin, this.direction, object);
-			if (!distance || distance > object.geometry.boundingSphere.radius * Math.max(object.scale.x, Math.max(object.scale.y, object.scale.z))) return [];
+			// Meshes such as the displaced backstickers are positioned by their parents.
+			var matrix = object.matrixWorld;
+			var center = matrix.getPosition();
+			var scale = Math.max(Math.hypot(matrix.n11, matrix.n21, matrix.n31),
+				Math.hypot(matrix.n12, matrix.n22, matrix.n32), Math.hypot(matrix.n13, matrix.n23, matrix.n33));
+			var distance = distanceFromIntersection(this.origin, this.direction, center);
+			if (distance === false || distance > object.geometry.boundingSphere.radius * scale) return [];
 			var f, fl, face, a, b, c, d, normal, dot, scalar, origin, direction, geometry = object.geometry,
 				vertices = geometry.vertices,
 				objMatrix, intersect, intersects = [],
@@ -449,13 +454,13 @@ THREE.Ray.prototype = {
 			return intersects
 		} else return [];
 
-		function distanceFromIntersection(origin, direction, object) {
+		function distanceFromIntersection(origin, direction, center) {
 			var vector, dot, intersect, distance;
-			vector = object.position.clone().subSelf(origin);
+			vector = center.clone().subSelf(origin);
 			dot = vector.dot(direction);
 			if (dot < 0) return false;
 			intersect = origin.clone().addSelf(direction.clone().multiplyScalar(dot));
-			distance = object.position.distanceTo(intersect);
+			distance = center.distanceTo(intersect);
 			return distance
 		}
 

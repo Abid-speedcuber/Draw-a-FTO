@@ -74,6 +74,11 @@ export class Viewer {
       );
       let hit = null,
         distance = Infinity;
+      const projection = this.projection.pick(ray);
+      if (projection) {
+        hit = this.state.find((sticker) => sticker.id === projection.id);
+        if (hit) distance = projection.distance ** 2;
+      }
       const p = new THREE.Vector3();
       for (const s of this.state ?? []) {
         const v = s.vertices.map((v) =>

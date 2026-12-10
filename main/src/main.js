@@ -29,7 +29,12 @@ const defaults = {
   topX: 0,
   topY: 0,
   topZ: 0,
+  sideAngle: 0,
   fold: false,
+  foldOpacity: 1,
+  backX: 0,
+  backY: 0,
+  backZ: 0,
   solidBottom: false,
   body: "#080e11",
   rotationX: 0,
@@ -86,13 +91,16 @@ ${range("pixels", "Image size", 100, 6000, 10)}${range("padding", "Padding size"
 ${range("gap", "Sticker:border ratio", 0.01, 1, 0.005)}
 <div class="control-group backsticker-section">${toggle("backstickers", "Backstickers")}
 <div id="back-controls">
+<div id="ll-back-controls" class="field"><label class="field-label" for="backsticker-style">Backsticker style</label><select id="backsticker-style" class="style-select"><option value="normal">Normal</option><option value="folded">Folded</option></select></div>
 ${range("backGap", "Sticker:border ratio", 0.01, 1, 0.005)}
 ${range("backScale", "Size", 0.05, 4, 0.01)}
+<div id="normal-back-controls">
 ${range("outward", "Spread", 0, 10, 0.01)}
 <div id="back-depth">${range("backward", "Depth", -10, 10, 0.01)}</div>
-${range("opacity", "Opacity", 0, 1, 0.01)}
-<div id="ll-back-controls">${toggle("fold", "Fold back layer")}</div></div></div>
-<div id="ll-controls">${toggle("solidBottom", "Solid bottom")}${range("topOpacity", "Top face opacity", 0, 1, 0.01)}
+${range("opacity", "Opacity", 0, 1, 0.01)}</div>
+<div id="folded-back-controls">${range("foldOpacity", "Opacity", 0, 1, 0.01)}
+<details class="control-group"><summary>Back face position</summary>${range("backX", "Back X", -400, 400)}${range("backY", "Back Y", -400, 400)}${range("backZ", "Back Z", -400, 400)}</details></div></div></div>
+<div id="ll-controls">${range("sideAngle", "Side opening (°)", 0, 70.5, 0.5)}${toggle("solidBottom", "Solid bottom")}${range("topOpacity", "Top face opacity", 0, 1, 0.01)}
 <details class="control-group"><summary>Top face position</summary>${range("topX", "X", -1600, 1600)}${range("topY", "Y", -1600, 1600)}${range("topZ", "Z", -1600, 1600)}</details></div>
 <details class="control-group"><summary>View & rotation</summary><div class="field"><label class="field-label" for="rotation-mode">Rotation mode</label><select id="rotation-mode" class="style-select"><option value="relative">Relative</option><option value="absolute">Absolute</option></select></div>${range("rotationX", "X", -720, 720, 0.1)}${range("rotationY", "Y", -720, 720, 0.1)}${range("rotationZ", "Z", -720, 720, 0.1)}<div id="perspective-control">${range("fov", "Perspective", 5, 120)}</div><div class="view-actions"><button id="reset-view" class="btn btn-secondary">Reset view</button><button id="top-view" class="btn btn-secondary">Top view</button></div></details>
 <button id="reset-display" class="btn btn-secondary">Reset to Default</button></div>
@@ -211,8 +219,7 @@ function initLL() {
   });
   llControls.rotation.fromArray(ll.getView());
   llControls.addEventListener("change", () => {
-    ll.setView(llControls.rotation.toArray());
-    ll.setZoom(llControls.radius / 10);
+    ll.setView(llControls.rotation.toArray(), llControls.radius / 10);
     save();
   });
   llControls.addEventListener("tap", (e) => {
@@ -222,20 +229,28 @@ function initLL() {
 function syncLL() {
   if (!ll) return;
   ll.setFaceColors(llColors());
+  const folded = settings.backstickers && settings.fold;
   ll.setBackstickers(
     settings.backstickers,
     settings.outward,
     settings.backward,
   );
+  ll.setBackLayerFoldEnabled(
+    folded,
+    settings.backX,
+    settings.backY,
+    settings.backZ,
+  );
   ll.setBorder(settings.body, settings.backBorder ?? defaults.backBorder);
   ll.setSolidBottom(settings.solidBottom);
   ll.setMuted(custom && settings.mute);
   ll.setTopFaceOpacity(settings.topOpacity);
+  ll.setSideAngle(settings.sideAngle);
   ll.setBackOpacity(settings.opacity);
+  ll.setFoldedBackOpacity(settings.foldOpacity);
   ll.setStickerRatios(settings.gap, settings.backGap, settings.backScale);
   for (const axis of ["X", "Y", "Z"])
     ll[`setTopFace${axis}Offset`](settings["top" + axis]);
-  ll.setBackLayerFoldEnabled(settings.backstickers && settings.fold);
 }
 function draw() {
   fitPreview();
@@ -247,6 +262,9 @@ function draw() {
   $("mode-toggle-btn").textContent = mode === "setup" ? "SETUP" : "ALG";
   $("ll-controls").hidden = !isLL;
   $("ll-back-controls").hidden = !isLL;
+  $("backsticker-style").value = settings.fold ? "folded" : "normal";
+  $("normal-back-controls").hidden = isLL && settings.fold;
+  $("folded-back-controls").hidden = !isLL || !settings.fold;
   $("top-view").hidden = isLL;
   $("puzzle-size").disabled = isLL;
   $("puzzle-size").value = settings.size;
@@ -497,10 +515,19 @@ for (const key of Object.keys(settings)) {
   } else if (check?.type === "checkbox")
     check.onchange = () => {
       settings[key] = check.checked;
-      draw();
+      if (key === "solidBottom" && settings.design === "ll") {
+        ll.setSolidBottom(check.checked);
+        save();
+      } else {
+        draw();
+      }
     };
 }
 $("rotation-mode").value = settings.rotationMode;
+$("backsticker-style").onchange = (event) => {
+  settings.fold = event.target.value === "folded";
+  draw();
+};
 $("rotation-mode").onchange = () => {
   settings.rotationMode = $("rotation-mode").value;
   save();

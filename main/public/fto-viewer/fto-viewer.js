@@ -76,6 +76,8 @@
     var faceletColors = [];
     var puzzle;
     var zoomFactor = 1;
+    var orbitPivotY = 0;
+    var frameCenterX = 0, frameCenterY = 0;
     var defaultOrbitX = 0.5;
     var defaultOrbitY = -0.0;
     var defaultOrbitZ = 0.01;
@@ -138,6 +140,11 @@
         ? 0
         : clampTopFaceOffset(options.topFaceZOffset);
     var backLayerFoldEnabled = !!options.backLayerFoldEnabled;
+    var sideAngle = 0;
+    var sideHinges = [];
+    var sideRotations = [];
+    var foldedBackOpacity = 1;
+    var backXOffset = 0, backYOffset = 0, backZOffset = 0;
 
     function buildPieceIndex() {
       var inPieces = new Array(72);
@@ -176,18 +183,19 @@
       scene.sortProjectedFaces = sortShell;
       cubeObject = new THREE.Object3D();
       scene.addObject(cubeObject);
+      sideHinges = findSideHinges();
 
       var uTurn = puzzle.twistyDetails[puzzle.getTwistyIdx("1U")];
       var cutPlane = puzzle.twistyPlanes[uTurn[2]];
       var rim = new Map();
+      var topY = cutPlane.dis;
       puzzle.enumFacesPolys(function (face, p, poly, idx) {
         if (poly.area < 0.001) {
           return;
         }
         var borderPoly = poly.trim(-0.004) || poly;
-        var colorPoly = poly.trim(0.055) || borderPoly;
         var borderCords = borderPoly.projection(puzzle.faceUVs[face]);
-        var cords = colorPoly.projection(puzzle.faceUVs[face]);
+        var cords = scaledPoints(borderCords, 0.935);
         var logicalFace = polyFaceToFaceletFace[face];
         var faceletIndex = logicalFace * 9 + polyStickerToFaceletSlot[face][p];
         var borderMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
@@ -206,14 +214,9 @@
         mesh.doubleSided = true;
         mesh.ftoInkLayer = true;
         mesh.overdraw = false;
-        mesh.ftoOriginalPoints = cords.map(function (p) {
-          return p.slice();
-        });
         mesh.ftoStickerIndex = idx;
         mesh.ftoFaceletIndex = faceletIndex;
-        borderMesh.ftoOriginalPoints = borderCords.map(function (p) {
-          return p.slice();
-        });
+        borderMesh.ftoOriginalPoints = borderCords;
         borderMesh.ftoStickerIndex = idx;
         borderMesh.ftoFaceletIndex = faceletIndex;
 
@@ -248,6 +251,7 @@
         if (renderedStickerIndexes[idx]) {
           for (var edge of poly.paths) {
             var point = edge.p1;
+            topY = Math.max(topY, point.y);
             if (Math.abs(cutPlane.side(point)) > 1e-7) continue;
             var key = [point.x, point.z]
               .map(function (n) {
@@ -273,8 +277,8 @@
           projectedBorder.ftoStickerInk = projectedInk.materials[0];
           projectedInk.ftoInkLayer = true;
           projectedBorder.ftoSurface = projectedInk.ftoSurface = "projection";
+          projectedBorder.ftoStickerIndex = projectedInk.ftoStickerIndex = idx;
           projectedBorder.ftoOriginalPoints = borderCords;
-          projectedInk.ftoOriginalPoints = cords;
           projection.addChild(projectedBorder);
           projection.addChild(projectedInk);
           cubeObject.addChild(projection);
@@ -302,6 +306,7 @@
       cubeObject.addChild(bottomCap);
 
       cubeObject.scale = new THREE.Vector3(0.62, 0.62, 0.62);
+      orbitPivotY = (cutPlane.dis + topY) / 2;
       updateOrbit();
     }
 
@@ -330,7 +335,8 @@
     }
 
     function sortShell(a, b) {
-      var splitShell = animating || topFaceXOffset || topFaceYOffset || topFaceZOffset;
+      var splitShell =
+        sideAngle || backLayerFoldEnabled || animating || topFaceXOffset || topFaceYOffset || topFaceZOffset;
       var order = b.z - a.z || a.ftoInkLayer - b.ftoInkLayer;
       if (splitShell && !bottomCap.visible) return order;
       function layer(face) {
@@ -409,15 +415,64 @@
       );
     }
 
+    function findSideHinges() {
+      var top = puzzle.facePlanes[0];
+      var up = new THREE.Vector3(top.norm.x, top.norm.y, top.norm.z);
+      var hinges = [];
+      puzzle.facePlanes.forEach(function (plane, face) {
+        var normal = new THREE.Vector3(plane.norm.x, plane.norm.y, plane.norm.z);
+        var slope = normal.dot(up);
+        // Only these three faces share a full edge with the top face.
+        if (slope <= 0 || slope >= 1 - 1e-7) return;
+        var outward = normal.subSelf(up.clone().multiplyScalar(slope));
+        var distance = (plane.dis - slope * top.dis) / outward.length();
+        outward.normalize();
+        hinges[polyFaceToFaceletFace[face]] = {
+          pivot: up.clone().multiplyScalar(top.dis).addSelf(outward.clone().multiplyScalar(distance)),
+          axis: outward.crossSelf(up),
+        };
+      });
+      return hinges;
+    }
+
+    function sideRotation(hinge, angle) {
+      var turn = new THREE.Matrix4().setRotationAxis(hinge.axis, angle);
+      // Rotate about the shared edge by keeping its pivot in place.
+      turn.setPosition(hinge.pivot.clone().subSelf(turn.multiplyVector3(hinge.pivot.clone())));
+      return turn;
+    }
+
+    function isFoldedBackFace(faceletIndex) {
+      return backLayerFoldEnabled && backStickerFaces[Math.floor(faceletIndex / 9)];
+    }
+
     function applyStickerVisualTransform(stickerIndex) {
       var sticker = cubePieces[stickerIndex];
       if (!sticker) {
         return;
       }
-      sticker[1].matrix.copy(sticker[0]);
+      var matrix = sticker[1].matrix.copy(sticker[0]);
+      var face = Math.floor(sticker[3] / 9);
+      var opening = sideRotations[face];
+      var foldedBackFace = isFoldedBackFace(sticker[3]);
+      if (foldedBackFace && face === 5) {
+        var hinge = sticker[7];
+        // Doodling folds the physical B stickers around their top edges.
+        matrix.multiplySelf(new THREE.Matrix4().setTranslation(0, hinge, 0));
+        matrix.multiplySelf(new THREE.Matrix4().setRotationX(backLayerFoldAngle));
+        matrix.multiplySelf(new THREE.Matrix4().setTranslation(0, -hinge, 0));
+      }
+      if (opening) matrix.multiply(opening, matrix);
+      if (foldedBackFace) {
+        applyCommonAxisTranslation(matrix, {
+          x: backXOffset * 0.01,
+          y: backYOffset * 0.01,
+          z: backZOffset * 0.01,
+        });
+      }
       var offset = topFaceOffsetForFacelet(sticker[3]);
       if (offset.x || offset.y || offset.z) {
-        sticker[1].matrix.multiplySelf(
+        matrix.multiplySelf(
           new THREE.Matrix4().setTranslation(offset.x, offset.y, offset.z),
         );
       }
@@ -428,11 +483,12 @@
       if (!camera) {
         return;
       }
-      var offsetMagnitude = Math.sqrt(
-        topFaceXOffset * topFaceXOffset +
-          topFaceYOffset * topFaceYOffset +
-          topFaceZOffset * topFaceZOffset,
-      );
+      var offsetMagnitude = backLayerFoldEnabled
+        ? Math.hypot(
+            topFaceXOffset, topFaceYOffset, topFaceZOffset,
+            backXOffset, backYOffset, backZOffset,
+          )
+        : Math.hypot(topFaceXOffset, topFaceYOffset, topFaceZOffset);
       camera.position.z = (4.2 + offsetMagnitude * 0.022) * zoomFactor;
     }
 
@@ -455,7 +511,9 @@
       if (!sticker) {
         return;
       }
-      var opacity = topFaceOpacityForFacelet(sticker[3]);
+      var opacity = isFoldedBackFace(sticker[3])
+        ? foldedBackOpacity
+        : topFaceOpacityForFacelet(sticker[3]);
       var colorMaterial = sticker[4].materials[0];
       var borderMaterial = sticker[5];
       colorMaterial.opacity =
@@ -1359,6 +1417,10 @@
       }
       cubeObject.quaternion.copy(orbit);
       cubeObject.useQuaternion = true;
+      // The last layer sits above the octahedron's origin. Keep the pivot
+      // inside the slice so the diagram rotates in place.
+      cubeObject.position.set(0, -orbitPivotY * cubeObject.scale.y, 0);
+      orbit.multiplyVector3(cubeObject.position);
       cubeObject.updateMatrix();
     }
 
@@ -1410,7 +1472,7 @@
         var delta = new THREE.Quaternion().setFromAxisAngle(axis, len * 0.008);
         orbit.copy(new THREE.Quaternion().multiply(delta, orbit)).normalize();
         updateOrbit();
-        render();
+        render(false);
       }
       function rotateZ(amount) {
         var delta = new THREE.Quaternion().setFromAxisAngle(
@@ -1419,7 +1481,7 @@
         );
         orbit.copy(new THREE.Quaternion().multiply(delta, orbit)).normalize();
         updateOrbit();
-        render();
+        render(false);
       }
       function pointerUp(x, y, shiftKey, ctrlKey) {
         if (!isDragging) {
@@ -1633,6 +1695,14 @@
       var direction = vector.subSelf(camera.position).normalize();
       var ray = new THREE.Ray(camera.position, direction);
       var hits = ray.intersectObjects(stickerMeshes);
+      if (!hits.length && backstickers && !backLayerFoldEnabled) {
+        if (bottomCap.visible && bottomCap.materials[0].opacity === 1 && ray.intersectObject(bottomCap).length)
+          return null;
+        var visibleProjections = projections
+          .filter(function (copy) { return copy.ink.visible; })
+          .flatMap(function (copy) { return [copy.ink, copy.border]; });
+        hits = ray.intersectObjects(visibleProjections);
+      }
       return hits.length ? hits[0].object.ftoStickerIndex : null;
     }
 
@@ -1702,28 +1772,20 @@
       var away = eye.clone().normalize().multiplyScalar(-backDepth);
       for (var copy of projections) {
         var source = copy.piece[0];
+        var opening = sideRotations[Math.floor(copy.piece[3] / 9)];
+        if (opening) source = new THREE.Matrix4().multiply(opening, source);
         var normal = new THREE.Vector3(source.n13, source.n23, source.n33);
         var plane = normal.dot(eye);
+        var faceDistance = normal.dot(source.getPosition());
         var visible =
           backstickers &&
+          !backLayerFoldEnabled &&
           backOpacity > 0 &&
-          plane < 1 - 1e-8 &&
-          plane < 1 + backSpread - (backDepth * plane) / radius;
+          plane < faceDistance - 1e-8 &&
+          plane < faceDistance + backSpread - (backDepth * plane) / radius;
         copy.border.visible = copy.ink.visible = visible;
         if (!visible) continue;
         copy.node.matrix.copy(source);
-        if (backLayerFoldEnabled && Math.floor(copy.piece[3] / 9) === 5) {
-          var hinge = copy.piece[7];
-          copy.node.matrix.multiplySelf(
-            new THREE.Matrix4().setTranslation(0, hinge, 0),
-          );
-          copy.node.matrix.multiplySelf(
-            new THREE.Matrix4().setRotationX(backLayerFoldAngle),
-          );
-          copy.node.matrix.multiplySelf(
-            new THREE.Matrix4().setTranslation(0, -hinge, 0),
-          );
-        }
         var displacement = normal.multiplyScalar(backSpread).addSelf(away);
         applyCommonAxisTranslation(copy.node.matrix, displacement);
         copy.node.matrixWorldNeedsUpdate = true;
@@ -1750,28 +1812,41 @@
       });
     }
 
-    function resizeSticker(ink, border, inkRatio, borderRatio) {
-      var inner = scaledPoints(ink.ftoOriginalPoints, inkRatio);
-      var outer = scaledPoints(border.ftoOriginalPoints, borderRatio);
+    function resizeSticker(ink, border, ratio, scale) {
+      var points = border.ftoOriginalPoints;
+      var outer = scaledPoints(points, scale);
+      var fullSize = ratio === 1;
+      var inner = fullSize ? outer : scaledPoints(points, ratio * scale);
       ink.geometry = new THREE.Ploy(inner);
-      border.geometry = new THREE.Ploy(outer, inner);
+      // At 1 the sticker is the entire polygon and there is no border to draw.
+      border.geometry = fullSize ? new THREE.Geometry() : new THREE.Ploy(outer, inner);
       ink.geometry.computeBoundingSphere();
       border.geometry.computeBoundingSphere();
     }
 
-    function frameProjection(padding) {
+    function frameProjection(padding, recenter) {
       updateBackProjections();
-      // Shift the projection so the visible diagram has equal margins.
       camera.updateProjectionMatrix();
-      // Measure with a wide frustum so geometry beyond the export frame still
-      // contributes to centering, then project at the requested padding.
       var matrix = camera.projectionMatrix;
+      if (recenter) measureFrame(matrix);
+      // Keep the framing fixed during orbit. The bounds change as corners
+      // rotate and as different rear faces become visible.
+      var zoom = 1 / (1 + padding / 100);
+      matrix.n11 *= zoom;
+      matrix.n22 *= zoom;
+      matrix.n13 = frameCenterX * zoom;
+      matrix.n23 = frameCenterY * zoom;
+    }
+
+    function measureFrame(matrix) {
+      // Measure with a wide frustum so geometry beyond the export frame still
+      // contributes to centering.
       var horizontal = matrix.n11;
       var vertical = matrix.n22;
       var measureScale = 0.125;
       matrix.n11 = horizontal * measureScale;
       matrix.n22 = vertical * measureScale;
-      var elements = projector.projectScene(scene, camera, true);
+      var elements = projector.projectScene(scene, camera, false);
       var left = Infinity,
         right = -Infinity,
         bottom = Infinity,
@@ -1798,18 +1873,15 @@
           top = Math.max(top, point.y);
         }
       }
-      var zoom = 1 / (1 + padding / 100);
-      matrix.n11 = horizontal * zoom;
-      matrix.n22 = vertical * zoom;
-      if (Number.isFinite(left)) {
-        matrix.n13 = ((left + right) * zoom) / (2 * measureScale);
-        matrix.n23 = ((bottom + top) * zoom) / (2 * measureScale);
-      }
+      matrix.n11 = horizontal;
+      matrix.n22 = vertical;
+      frameCenterX = Number.isFinite(left) ? (left + right) / (2 * measureScale) : 0;
+      frameCenterY = Number.isFinite(bottom) ? (bottom + top) / (2 * measureScale) : 0;
     }
 
-    function render() {
+    function render(recenter = true) {
       if (renderDeferred) return;
-      frameProjection(previewPadding);
+      frameProjection(previewPadding, recenter);
       renderer.render(scene, camera);
     }
 
@@ -1827,7 +1899,7 @@
       );
       if (canvas.width !== size || canvas.height !== size)
         renderer.setSize(size, size);
-      render();
+      render(false);
     }
 
     function copyPngToClipboard() {
@@ -1918,26 +1990,28 @@
         render();
       },
       setStickerRatios: function (frontRatio, backRatio, backScale) {
-        var cache = [frontRatio, backRatio, backScale].join(",");
+        var cache = [frontRatio, backRatio, backScale, backLayerFoldEnabled].join(",");
         if (this.ratioCache === cache) return;
         this.ratioCache = cache;
         for (var piece of cubePieces) {
           if (!piece) continue;
-          resizeSticker(piece[4], piece[6], frontRatio / 0.935, 1);
+          var folded = isFoldedBackFace(piece[3]);
+          var scale = folded ? backScale : 1;
+          var ratio = folded ? backRatio : frontRatio;
+          resizeSticker(piece[4], piece[6], ratio, scale);
         }
         for (var copy of projections) {
-          resizeSticker(
-            copy.ink,
-            copy.border,
-            (backRatio * backScale) / 0.935,
-            backScale,
-          );
+          resizeSticker(copy.ink, copy.border, backRatio, backScale);
         }
         render();
       },
       setBackOpacity: function (value) {
         backOpacity = value;
         render();
+      },
+      setFoldedBackOpacity: function (value) {
+        foldedBackOpacity = clampOpacity(value);
+        refreshAllStickerOpacity();
       },
       setBackstickers: function (enabled, spread, depth) {
         backstickers = enabled;
@@ -1947,7 +2021,7 @@
       },
       setSolidBottom: function (enabled) {
         bottomCap.visible = enabled;
-        render();
+        render(false);
       },
       setBorder: function (color, backColor) {
         function setInk(material, ink) {
@@ -1957,7 +2031,8 @@
         }
         for (var i = 0; i < cubePieces.length; i++) {
           if (!cubePieces[i]) continue;
-          setInk(cubePieces[i][5], color);
+          var piece = cubePieces[i];
+          setInk(piece[5], isFoldedBackFace(piece[3]) ? backColor : color);
           applyStickerOpacity(i);
         }
         var bottomMaterial = bottomCap.materials[0];
@@ -2005,18 +2080,19 @@
         if (mode === "paint") paintAt(x, y, shift, ctrl);
       },
       setZoom: function (value) {
-        var ratio = value / zoomFactor;
         zoomFactor = value;
-        camera.position.z *= ratio;
-        render();
+        updateCameraDistance();
+        render(false);
       },
       getView: function () {
         return [orbit.x, orbit.y, orbit.z, orbit.w];
       },
-      setView: function (q) {
+      setView: function (q, zoom = zoomFactor) {
         orbit.set(q[0], q[1], q[2], q[3]);
+        zoomFactor = zoom;
+        updateCameraDistance();
         updateOrbit();
-        render();
+        render(false);
       },
       setPreviewPixels: function (pixels) {
         previewPixels = pixels;
@@ -2027,7 +2103,7 @@
         render();
       },
       exportSVG: function (size, padding, background) {
-        frameProjection(padding);
+        frameProjection(padding, false);
         var elements = projector.projectScene(scene, camera, true, 2 / size);
         var polygons = [];
         var scale = size / 2;
@@ -2094,7 +2170,7 @@
             );
           }
         }
-        render();
+        render(false);
         return (
           '<svg xmlns="http://www.w3.org/2000/svg" width="' +
           size +
@@ -2135,6 +2211,15 @@
         topFaceOpacity = clampOpacity(opacity);
         refreshAllStickerOpacity();
       },
+      setSideAngle: function (angle) {
+        angle = Math.max(0, Math.min(70.5, Number(angle) || 0));
+        if (angle === sideAngle) return;
+        sideAngle = angle;
+        sideRotations = angle
+          ? sideHinges.map(function (hinge) { return sideRotation(hinge, angle * Math.PI / 180); })
+          : [];
+        refreshAllStickerVisualTransforms();
+      },
       setTopFaceXOffset: function (offset) {
         topFaceXOffset = clampTopFaceOffset(offset);
         refreshAllStickerVisualTransforms();
@@ -2147,8 +2232,11 @@
         topFaceZOffset = clampTopFaceOffset(offset);
         refreshAllStickerVisualTransforms();
       },
-      setBackLayerFoldEnabled: function (enabled) {
+      setBackLayerFoldEnabled: function (enabled, x = 0, y = 0, z = 0) {
         backLayerFoldEnabled = !!enabled;
+        backXOffset = x;
+        backYOffset = y;
+        backZOffset = z;
         refreshAllStickerVisualTransforms();
       },
       setLastLayerMode: function (enabled) {
@@ -2196,6 +2284,8 @@
       },
       resetView: function () {
         orbit.copy(defaultOrbit);
+        zoomFactor = 1;
+        updateCameraDistance();
         updateOrbit();
         render();
       },

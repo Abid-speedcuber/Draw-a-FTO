@@ -136,6 +136,81 @@ test("Custom paint follows Pickr, recent colors, and undo in both designs", asyn
   );
 });
 
+for (const style of ["default", "normal", "folded"]) {
+  test(`pick, fill, and unfill edit the source of a ${style} backsticker`, async ({ page }) => {
+    await page.goto("/");
+    if (style !== "default") await page.selectOption("#design", "ll");
+    await page.locator("#backstickers").locator("..").click();
+    if (style === "folded") {
+      await page.getByLabel("Backsticker style").selectOption("folded");
+      await page.getByText("Back face position", { exact: true }).click();
+      await page.fill("#backX-input", "125");
+    } else {
+      await page.fill("#outward-input", "3");
+    }
+    await page.click("#custom");
+    const opacity = style === "folded" ? 0.65 : 0.6;
+    if (style === "folded") await page.fill("#foldOpacity-input", String(opacity));
+    const target = await page.evaluate((alpha) => {
+      const { settings, currentSVG } = window.drawFTO;
+      const svg = new DOMParser().parseFromString(currentSVG(), "image/svg+xml");
+      const polygons = [...svg.querySelectorAll("polygon")].map((node) => ({
+        points: node.getAttribute("points").split(" ").map((p) => p.split(",").map(Number)),
+        opacity: Number(node.getAttribute("opacity")),
+        color: node.getAttribute("fill"),
+      }));
+      const solid = polygons.filter((s) => s.opacity === 1).flatMap((s) => s.points);
+      const center = (s, axis) => s.points.reduce((sum, p) => sum + p[axis], 0) / s.points.length;
+      const candidates = polygons.filter((s) =>
+        s.opacity === alpha && settings.colors.includes(s.color),
+      ).map((s) => ({ x: center(s, 0), y: center(s, 1), color: s.color }));
+      return candidates.find(({ x, y }) => x > 10 && y > 10 &&
+        x < settings.pixels - 10 && y < settings.pixels - 10 &&
+        [x, y].some((n, axis) =>
+          n < Math.min(...solid.map((p) => p[axis])) - 10 ||
+          n > Math.max(...solid.map((p) => p[axis])) + 10,
+        ),
+      );
+    }, opacity);
+    expect(target).toBeDefined();
+    const box = await page.locator(`#${style === "default" ? "default" : "ll"}-host canvas`).boundingBox();
+    const tap = () => page.mouse.click(box.x + target.x * box.width / 600, box.y + target.y * box.height / 600);
+    const filled = () => page.evaluate(() => window.drawFTO.state.filter((s) => s.fill));
+
+    await page.click("#fill-pick-btn");
+    await tap();
+    const picked = await page.evaluate(() => JSON.parse(localStorage.getItem("draw-a-fto-v1")).fill);
+    expect(picked).toBe(target.color);
+    await expect(page.locator("#fill-mode-btn")).toHaveAttribute("aria-pressed", "true");
+    expect(await filled()).toHaveLength(0);
+
+    const newInk = "#ca24e8";
+    await page.getByRole("button", { name: "Fill color", exact: true }).click();
+    await page.locator(".pcr-app.visible .pcr-result").fill(newInk);
+    await tap();
+    const edits = await filled();
+    expect(edits).toHaveLength(1);
+    expect(edits[0].fill).toBe(newInk);
+    expect(await page.evaluate(
+      (index) => window.drawFTO.settings.colors[index], edits[0].color,
+    )).toBe(target.color);
+    expect(await page.evaluate(({ color, alpha, x, y }) => {
+      const svg = new DOMParser().parseFromString(window.drawFTO.currentSVG(), "image/svg+xml");
+      const ctx = document.createElement("canvas").getContext("2d");
+      return [...svg.querySelectorAll(`polygon[fill="${color}"][opacity="${alpha}"]`)].some((polygon) => {
+        const path = new Path2D("M" + polygon.getAttribute("points").replaceAll(" ", "L") + "Z");
+        return ctx.isPointInPath(path, x, y);
+      });
+    }, { ...target, color: newInk, alpha: opacity })).toBe(true);
+
+    await page.click("#fill-unfill-btn");
+    await tap();
+    expect(await filled()).toHaveLength(0);
+    await page.click("#ctb-undo");
+    expect(await filled()).toEqual(edits);
+  });
+}
+
 test("XLSX input generates a workbook with embedded images", async ({
   page,
 }) => {
@@ -639,6 +714,151 @@ test("output resolution changes canvas pixels without resizing the preview", asy
       'width="100" height="100"',
     );
   }
+});
+
+test("Last Layer offers normal projections and Doodling's physical fold", async ({ page }) => {
+  await page.goto("/");
+  await page.selectOption("#design", "ll");
+  const geometry = () => page.evaluate(() => {
+    const svg = new DOMParser().parseFromString(window.drawFTO.currentSVG(), "image/svg+xml");
+    return [...svg.querySelectorAll("polygon")].map((shape) => ({
+      points: shape.getAttribute("points"),
+      opacity: Number(shape.getAttribute("opacity")),
+    }));
+  });
+  const physical = await geometry();
+  await page.locator("#backstickers").locator("..").click();
+  const style = page.getByLabel("Backsticker style");
+  await expect(style).toHaveValue("normal");
+  await expect(page.getByRole("spinbutton", { name: "Spread" })).toBeVisible();
+  const normal = await geometry();
+  expect(normal.length).toBeGreaterThan(physical.length);
+  expect(normal.some(({ opacity }) => opacity === 0.6)).toBe(true);
+
+  await style.selectOption("folded");
+  await expect(page.getByRole("spinbutton", { name: "Spread" })).toBeHidden();
+  const folded = await geometry();
+  expect(folded).toHaveLength(physical.length);
+  expect(folded.every(({ opacity }) => opacity === 1)).toBe(true);
+  expect(folded.map(({ points }) => points).sort()).not.toEqual(
+    physical.map(({ points }) => points).sort(),
+  );
+  await page.getByText("Back face position", { exact: true }).click();
+  for (const axis of ["X", "Y", "Z"]) {
+    await expect(page.getByRole("spinbutton", { name: `Back ${axis}` })).toBeVisible();
+  }
+  await page.getByRole("spinbutton", { name: "Back X" }).fill("25");
+  expect(await geometry()).not.toEqual(folded);
+  await page.fill("#foldOpacity-input", "0.5");
+  expect((await geometry()).some(({ opacity }) => opacity === 0.5)).toBe(true);
+  await style.selectOption("normal");
+  expect(await geometry()).toEqual(normal);
+
+  await style.selectOption("folded");
+  await page.reload();
+  await expect(style).toHaveValue("folded");
+  await expect(page.locator("#backX-input")).toHaveValue("25");
+  await page.selectOption("#design", "default");
+  await expect(style).toBeHidden();
+  await expect(page.getByRole("spinbutton", { name: "Spread" })).toBeVisible();
+});
+
+test("Last Layer ratio 1 fills the sticker polygon in both backsticker styles", async ({ page }) => {
+  await page.goto("/");
+  await page.selectOption("#design", "ll");
+  await page.locator("#backstickers").locator("..").click();
+  const borders = () => page.evaluate(() => {
+    const svg = new DOMParser().parseFromString(window.drawFTO.currentSVG(), "image/svg+xml");
+    return [...svg.querySelectorAll("path")].map((path) => Number(path.getAttribute("opacity")));
+  });
+  expect(await borders()).toContain(1);
+  expect(await borders()).toContain(0.6);
+
+  await page.fill("#gap-input", "1");
+  expect(await borders()).not.toContain(1);
+  expect(await borders()).toContain(0.6);
+  await page.fill("#backGap-input", "1");
+  expect(await borders()).toEqual([]);
+
+  await page.getByLabel("Backsticker style").selectOption("folded");
+  expect(await borders()).toEqual([]);
+  await page.fill("#backGap-input", "0.99");
+  expect(await borders()).toContain(1);
+  await page.fill("#backGap-input", "1");
+  expect(await borders()).toEqual([]);
+
+  await page.locator("#solidBottom").locator("..").click();
+  expect(await borders()).toEqual([1]);
+  await page.fill("#gap-input", "0.01");
+  expect((await borders()).length).toBeGreaterThan(1);
+});
+
+test("Last Layer opens all three sides about the top face edges", async ({ page }) => {
+  await page.goto("/");
+  const opening = page.getByRole("spinbutton", { name: "Side opening (°)" });
+  await expect(opening).toBeHidden();
+  await page.selectOption("#design", "ll");
+  await expect(opening).toHaveValue("0");
+  await page.evaluate(() => {
+    const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
+    window.drawFTO.ll.setView([tilt.x, tilt.y, tilt.z, tilt.w]);
+  });
+  const areas = () => page.evaluate(() => {
+    const svg = new DOMParser().parseFromString(window.drawFTO.currentSVG(), "image/svg+xml");
+    const totals = {};
+    for (const polygon of svg.querySelectorAll("polygon")) {
+      const points = polygon.getAttribute("points").split(" ").map((point) => point.split(",").map(Number));
+      const area = points.reduce((sum, [x, y], i) => {
+        const [nextX, nextY] = points[(i + 1) % points.length];
+        return sum + x * nextY - y * nextX;
+      }, 0) / 2;
+      if (area >= 0) continue;
+      const color = polygon.getAttribute("fill");
+      totals[color] = (totals[color] ?? 0) - area;
+    }
+    return totals;
+  });
+  const closed = await areas();
+  const top = Object.keys(closed).sort((a, b) => closed[b] - closed[a])[0];
+  await opening.fill("45");
+  const open = await areas();
+  expect(open[top]).toBeCloseTo(closed[top], 6);
+  const expanded = Object.keys(open).filter((color) => open[color] > (closed[color] ?? 0) + 500);
+  expect(expanded).toHaveLength(3);
+  await opening.fill("0");
+  const reset = await areas();
+  for (const [color, area] of Object.entries(closed)) expect(reset[color]).toBeCloseTo(area, 6);
+});
+
+test("Last Layer rolls around a fixed screen point", async ({ page }) => {
+  await page.goto("/");
+  await page.selectOption("#design", "ll");
+  await page.locator("#backstickers").locator("..").click();
+  const canvas = page.locator("#ll-host canvas");
+  await canvas.hover();
+  const faceCenter = () => page.evaluate(() => {
+    const svg = new DOMParser().parseFromString(window.drawFTO.currentSVG(), "image/svg+xml");
+    const color = window.drawFTO.settings.colors[0].slice(0, 7).toLowerCase();
+    const points = [...svg.querySelectorAll(`polygon[fill="${color}"][opacity="1"]`)]
+      .flatMap((sticker) => sticker.getAttribute("points").split(" "))
+      .map((point) => point.split(",").map(Number));
+    return [0, 1].map((axis) =>
+      points.reduce((sum, point) => sum + point[axis], 0) / points.length,
+    );
+  });
+  const start = await faceCenter();
+  await page.mouse.down();
+  for (let i = 0; i < 10; i++) await page.mouse.wheel(0, 100);
+  const middle = await faceCenter();
+  for (let i = 0; i < 10; i++) await page.mouse.wheel(0, 100);
+  await page.mouse.up();
+  const end = await faceCenter();
+  const [dx, dy] = middle.map((value, axis) => value - start[axis]);
+  // Two equal roll increments rotate the first displacement by 30 degrees.
+  const angle = Math.PI / 6;
+  expect(Math.hypot(dx, dy)).toBeGreaterThan(1);
+  expect(end[0] - middle[0]).toBeCloseTo(dx * Math.cos(angle) - dy * Math.sin(angle), 4);
+  expect(end[1] - middle[1]).toBeCloseTo(dx * Math.sin(angle) + dy * Math.cos(angle), 4);
 });
 
 test("solid bottom leaves the near stickers visible at oblique angles", async ({

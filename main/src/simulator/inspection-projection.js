@@ -35,7 +35,7 @@ const normals = FACES.map((face) =>
 // flattening, inverse angle, or chosen hinge: this stays continuous through rolls
 // and pole views, with exactly the same camera and projection as the puzzle.
 export function projectionGeometry(size, state, gap = 0.935, scale = 1) {
-  const faces = FACES.map(() => ({ positions: [], colors: [] }));
+  const faces = FACES.map(() => ({ positions: [], colors: [], stickerIds: [] }));
   for (const sticker of state) {
     const face = faces[faceIndices.get(normalOf(sticker).join(","))];
     const points = sticker.vertices.map((vertex) =>
@@ -46,6 +46,8 @@ export function projectionGeometry(size, state, gap = 0.935, scale = 1) {
     face.colors.push(sticker.color);
     appendTriangleBorder(face.positions, points, ink);
     face.colors.push(-1, -1, -1, -1, -1, -1);
+    // The ink triangle and its six border triangles all belong to the source sticker.
+    face.stickerIds.push(...Array(7).fill(sticker.id));
   }
   return faces;
 }
@@ -107,6 +109,16 @@ export class InspectionProjection {
   }
   setVisible(visible) {
     this.root.visible = visible;
+  }
+  pick(raycaster) {
+    if (!this.root.visible || !this.opacity) return null;
+    const [hit] = raycaster.intersectObjects(
+      this.meshes.filter((mesh) => mesh.visible),
+      false,
+    );
+    return hit
+      ? { id: hit.object.userData.stickerIds[hit.faceIndex], distance: hit.distance }
+      : null;
   }
   render({
     size,
@@ -178,6 +190,8 @@ export class InspectionProjection {
           mesh.geometry.attributes.color.array.set(rgba);
           mesh.geometry.attributes.color.needsUpdate = true;
         }
+        mesh.geometry.computeBoundingSphere();
+        mesh.userData.stickerIds = face.stickerIds;
       });
     }
     // Move the whole set away from the viewer as well as spreading the faces
