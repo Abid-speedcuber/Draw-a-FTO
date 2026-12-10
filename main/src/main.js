@@ -726,7 +726,13 @@ async function download() {
 }
 async function copy() {
   try {
-    const blob = rasterize(currentSVG(), "png");
+    const svg = currentSVG();
+    if (settings.format === "svg") {
+      await navigator.clipboard.writeText(svg);
+      flashBtn("SVG copied");
+      return;
+    }
+    const blob = rasterize(svg, "png");
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
     flashBtn("Image copied");
   } catch (e) {

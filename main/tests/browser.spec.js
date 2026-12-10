@@ -52,6 +52,24 @@ test("renders both designs, all sizes, notation and image exports", async ({
   expect(errors).toEqual([]);
 });
 
+test("SVG copy writes the source as plain text from either export menu", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  await page.locator('[data-format="svg"]').click();
+  const svg = () => page.evaluate(() => window.drawFTO.currentSVG());
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+
+  await page.click("#do-copy");
+  await expect.poll(clipboard).toBe(await svg());
+  await expect(page.locator("#toast")).toHaveText("SVG copied");
+
+  await page.selectOption("#design", "ll");
+  await page.locator("#ll-host canvas").click({ button: "right", modifiers: ["Shift"] });
+  await page.selectOption("#ctx-format-select", "svg");
+  await page.click("#ctx-copy");
+  await expect.poll(clipboard).toBe(await svg());
+});
+
 test("Custom paint follows Pickr, recent colors, and undo in both designs", async ({
   page,
 }) => {
