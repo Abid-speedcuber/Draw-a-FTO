@@ -700,6 +700,10 @@ function currentSVG() {
     ? ll.exportSVG(settings.pixels, settings.padding, settings.background)
     : viewer.svg();
 }
+async function svgExport(svg) {
+  const { optimizeSVG } = await import("./optimize-svg.js");
+  return optimizeSVG(svg);
+}
 function triggerDownload(blob, name) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -713,7 +717,7 @@ async function download() {
       fmt = settings.format;
     const blob =
       fmt === "svg"
-        ? new Blob([svg], { type: "image/svg+xml" })
+        ? new Blob([await svgExport(svg)], { type: "image/svg+xml" })
         : await rasterize(svg, fmt);
     triggerDownload(
       blob,
@@ -728,7 +732,10 @@ async function copy() {
   try {
     const svg = currentSVG();
     if (settings.format === "svg") {
-      await navigator.clipboard.writeText(svg);
+      const text = svgExport(svg).then((source) =>
+        new Blob([source], { type: "text/plain" }),
+      );
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]);
       flashBtn("SVG copied");
       return;
     }

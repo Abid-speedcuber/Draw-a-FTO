@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 test("renders both designs, all sizes, notation and image exports", async ({
   page,
 }) => {
@@ -56,18 +57,27 @@ test("SVG copy writes the source as plain text from either export menu", async (
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/");
   await page.locator('[data-format="svg"]').click();
-  const svg = () => page.evaluate(() => window.drawFTO.currentSVG());
+  const svg = async () => {
+    const downloading = page.waitForEvent("download");
+    await page.click("#do-export");
+    return readFile(await (await downloading).path(), "utf8");
+  };
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  const rawSize = () => page.evaluate(() => window.drawFTO.currentSVG().length);
 
+  const defaultSVG = await svg();
+  expect(defaultSVG.length).toBeLessThan(await rawSize());
   await page.click("#do-copy");
-  await expect.poll(clipboard).toBe(await svg());
+  await expect.poll(clipboard).toBe(defaultSVG);
   await expect(page.locator("#toast")).toHaveText("SVG copied");
 
   await page.selectOption("#design", "ll");
+  const lastLayerSVG = await svg();
+  expect(lastLayerSVG.length).toBeLessThan(await rawSize());
   await page.locator("#ll-host canvas").click({ button: "right", modifiers: ["Shift"] });
   await page.selectOption("#ctx-format-select", "svg");
   await page.click("#ctx-copy");
-  await expect.poll(clipboard).toBe(await svg());
+  await expect.poll(clipboard).toBe(lastLayerSVG);
 });
 
 test("Custom paint follows Pickr, recent colors, and undo in both designs", async ({

@@ -11,10 +11,12 @@
     "test:browser": "playwright test"
   },
   "dependencies": {
+    "clipper-lib": "^6.4.2",
+    "svgo": "^4.1.0",
     "three": "^0.180.0"
   },
   "devDependencies": {
-    "vite": "^7.1.7",
-    "@playwright/test": "^1.56.1"
+    "@playwright/test": "^1.56.1",
+    "vite": "^7.1.7"
   }
 }
